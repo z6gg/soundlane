@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 #[derive(Parser)]
-#[command(name = "soundlane", about = "Serverless P2P shared listening")]
+#[command(name = "soundlane", version = VERSION, about = "Serverless P2P shared listening")]
 struct Cli {
     #[command(subcommand)]
     mode: Mode,

@@ -30,6 +30,14 @@ mod e2e;
 
 pub use api::*;
 
+/// Version shown by every frontend. CI stamps it through the `SOUNDLANE_VERSION`
+/// environment variable (release tag, or `<version>-<commit>` for the rolling build);
+/// local builds fall back to the crate version.
+pub const VERSION: &str = match option_env!("SOUNDLANE_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 use guest::Guest;
 use host::Host;
 use std::sync::mpsc as std_mpsc;

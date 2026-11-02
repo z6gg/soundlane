@@ -23,6 +23,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      - name: Stamp the version into the binary
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
+          fi
+          echo "SOUNDLANE_VERSION=$V" >> "$GITHUB_ENV"
+          echo "building soundlane $V"
+
       - name: Test
         # end-to-end tests need a network interface and sound devices are not required
         run: cargo test --workspace -- --test-threads=1
