@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["core", "cli"]
+# gui/ (Slint) and tui/ (ratatui) will be added here by their owners.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"

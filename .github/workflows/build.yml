@@ -1,0 +1,66 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    # Windows only for now; Linux / macOS builds come at the very end.
+    runs-on: windows-latest
+    env:
+      BIN: soundlane.exe
+      ASSET: soundlane-windows-x64.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        # end-to-end tests need a network interface and sound devices are not required
+        run: cargo test --workspace -- --test-threads=1
+
+      - name: Build release binary
+        run: cargo build --release -p soundlane-cli
+
+      - name: Name the binary
+        shell: bash
+        run: cp "target/release/$BIN" "$ASSET"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}
+
+  release:
+    # every push to main refreshes the rolling "latest" release; a v* tag makes a numbered one
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Rolling "latest" release (main)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest dist/* --target "${{ github.sha }}" --latest             --title "Latest build (${GITHUB_SHA::7})"             --notes "Automatic Windows build of the CLI test tool from commit ${GITHUB_SHA::7}."
+
+      - name: Numbered release (v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes
