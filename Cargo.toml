@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "cli"]
+members = ["core", "cli", "tui"]
 # gui/ (Slint) and tui/ (ratatui) will be added here by their owners.
 
 [workspace.package]

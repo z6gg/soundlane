@@ -38,6 +38,12 @@ jobs:
         # end-to-end tests need a network interface and sound devices are not required
         run: cargo test --workspace -- --test-threads=1
 
+      - name: Format check (tui)
+        run: cargo fmt -p soundlane-tui -- --check
+
+      - name: Clippy (tui)
+        run: cargo clippy -p soundlane-tui --all-targets --no-deps -- -D warnings
+
       - name: Build release binary
         run: cargo build --release -p soundlane-cli
 
@@ -49,6 +55,23 @@ jobs:
         with:
           name: ${{ env.ASSET }}
           path: ${{ env.ASSET }}
+
+      - name: Build release binary (tui)
+        run: cargo build --release -p soundlane-tui
+
+      - name: Name the tui binary
+        shell: bash
+        run: cp "target/release/soundlane-tui.exe" "soundlane-tui-windows-x64.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: soundlane-tui-windows-x64.exe
+          path: soundlane-tui-windows-x64.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cargo.lock
+          path: Cargo.lock
 
   release:
     # every push to main refreshes the rolling "latest" release; a v* tag makes a numbered one
