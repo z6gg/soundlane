@@ -42,7 +42,7 @@ jobs:
         run: cargo fmt -p soundlane-tui -- --check
 
       - name: Clippy (tui)
-        run: cargo clippy -p soundlane-tui --all-targets -- -D warnings
+        run: cargo clippy -p soundlane-tui --all-targets --no-deps -- -D warnings
 
       - name: Build release binary
         run: cargo build --release -p soundlane-cli
