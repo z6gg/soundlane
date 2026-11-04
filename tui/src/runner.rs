@@ -1,7 +1,8 @@
-use ratatui::crossterm::event::{self, Event as CrosstermEvent, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event as CrosstermEvent, KeyCode, KeyEventKind, KeyModifiers,
+};
 use ratatui::layout::Alignment;
 use ratatui::style::Style;
-use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
 use soundlane_core::{CoreHandle, Event as CoreEvent, VERSION};
 use std::io;
@@ -24,8 +25,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, core: CoreHandle) -> io::Re
             let block = Block::default().borders(Borders::ALL).title(" soundlane ");
             let text = format!(
                 "soundlane {}\n[Q] quit\nlast event: {:?}",
-                VERSION,
-                last_event
+                VERSION, last_event
             );
             let paragraph = Paragraph::new(text)
                 .block(block)

@@ -1,7 +1,7 @@
 //! soundlane TUI entry point.
 
 use clap::Parser;
-use soundlane_core::{spawn, mock, Command, VERSION, DEFAULT_STUN};
+use soundlane_core::{mock, spawn, Command, DEFAULT_STUN, VERSION};
 
 mod runner;
 
