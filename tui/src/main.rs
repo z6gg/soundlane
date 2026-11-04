@@ -1,23 +1,26 @@
-//! soundlane TUI entry point.
+mod app;
+mod dump;
+mod input;
+mod runner;
+mod screens;
+mod theme;
+mod ui;
 
 use clap::Parser;
 use soundlane_core::{spawn, Command, DEFAULT_STUN, VERSION};
 
-mod runner;
-
 #[derive(Parser)]
 #[command(name = "soundlane-tui", version = VERSION, about = "SoundLane terminal UI")]
 struct Cli {
-    /// Use the mock core (no network/audio).
     #[arg(long)]
     mock: bool,
 
-    /// Chat display name.
     #[arg(long)]
     name: Option<String>,
 
-    /// OPTIONAL: use a public STUN server (stateless, free, no relay) so peers behind home NATs
-    /// can find each other. Default: none (pure P2P: works on LAN, VPN, or IPv6)
+    #[arg(long)]
+    dump_screens: bool,
+
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_STUN, value_name = "URL")]
     stun: Option<String>,
 }
@@ -31,8 +34,13 @@ fn default_name() -> String {
 fn main() {
     let cli = Cli::parse();
 
+    if cli.dump_screens {
+        dump::dump();
+        return;
+    }
+
     let name = cli.name.unwrap_or_else(default_name);
-    let stun = cli.stun;
+    let stun_url = cli.stun.clone();
 
     let core = if cli.mock {
         soundlane_core::mock::spawn()
@@ -44,10 +52,8 @@ fn main() {
         core.send(Command::ListApps);
     }
 
-    // Keep args referenced (used in later phases).
-    let _ = (name, stun);
-
-    if let Err(e) = runner::run(core) {
+    let app = app::App::new(name, stun_url);
+    if let Err(e) = runner::run(core, app) {
         eprintln!("error: {e}");
     }
 }

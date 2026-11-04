@@ -73,6 +73,15 @@ jobs:
           name: Cargo.lock
           path: Cargo.lock
 
+      - name: Dump screens (tui)
+        shell: bash
+        run: ./target/release/soundlane-tui.exe --dump-screens > tui-screens.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-screens
+          path: tui-screens.txt
+
   release:
     # every push to main refreshes the rolling "latest" release; a v* tag makes a numbered one
     if: github.event_name == 'push'
