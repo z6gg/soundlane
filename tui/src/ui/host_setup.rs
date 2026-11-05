@@ -1,5 +1,4 @@
 use crate::app::App;
-use crate::theme;
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 

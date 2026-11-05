@@ -1,4 +1,5 @@
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 pub struct TextField {
     pub value: String,
     pub cursor: usize,

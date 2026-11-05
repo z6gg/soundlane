@@ -1,4 +1,4 @@
-use soundlane_core::{Command, Event, HostOptions, JoinOptions, Source};
+use soundlane_core::{Command, Event, Source};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -11,6 +11,7 @@ pub enum Screen {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct App {
     pub screen: Screen,
     pub name: String,
@@ -193,6 +194,7 @@ impl App {
             _ => vec![],
         }
     }
+    #[allow(dead_code)]
     pub fn on_tick(&mut self) -> Vec<Out> {
         vec![]
     }
