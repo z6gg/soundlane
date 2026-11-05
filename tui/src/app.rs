@@ -1,4 +1,4 @@
-use soundlane_core::{Command, Event, HostOptions, JoinOptions, NetOptions, Source};
+use soundlane_core::{Command, Event, HostOptions, JoinOptions, Source};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -73,7 +73,7 @@ impl App {
                 "n" => {
                     self.screen = Screen::HostSetup;
                     vec![]
-                } // placeholder name edit toggle
+                }
                 "s" => {
                     self.stun = !self.stun;
                     vec![]
@@ -123,9 +123,17 @@ impl App {
         } else {
             Source::App("".into())
         };
-        let mut opts = HostOptions::new(source, self.name.clone());
-        opts.net.stun = if self.stun { self.stun_url.clone() } else { None };
-        opts.net.turn = if self.turn.is_empty() { None } else { Some(self.turn.clone()) };
+        let mut opts = soundlane_core::HostOptions::new(source, self.name.clone());
+        opts.net.stun = if self.stun {
+            self.stun_url.clone()
+        } else {
+            None
+        };
+        opts.net.turn = if self.turn.is_empty() {
+            None
+        } else {
+            Some(self.turn.clone())
+        };
         let bp: u32 = self.bitrate.parse().unwrap_or(128);
         opts.bitrate_kbps = bp.clamp(16, 510);
         opts.mute_host = self.mute_host;
@@ -138,26 +146,54 @@ impl App {
     }
 
     fn submit_join(&mut self) -> Vec<Out> {
-        let mut opts = JoinOptions::new(self.name.clone());
-        opts.net.stun = if self.stun { self.stun_url.clone() } else { None };
-        opts.net.turn = if self.turn.is_empty() { None } else { Some(self.turn.clone()) };
+        let mut opts = soundlane_core::JoinOptions::new(self.name.clone());
+        opts.net.stun = if self.stun {
+            self.stun_url.clone()
+        } else {
+            None
+        };
+        opts.net.turn = if self.turn.is_empty() {
+            None
+        } else {
+            Some(self.turn.clone())
+        };
         let trim: i32 = self.trim.parse().unwrap_or(0);
         opts.trim_ms = trim;
-        vec![Out::Core(Command::Join { invite: self.invite.clone(), options: opts })]
+        vec![Out::Core(Command::Join {
+            invite: self.invite.clone(),
+            options: opts,
+        })]
     }
 
     pub fn on_core(&mut self, ev: Event) -> Vec<Out> {
         match ev {
-            Event::Apps(apps) => { self.apps = apps; vec![] }
-            Event::Error(e) => {
-                if self.starting { self.starting = false; self.screen = Screen::HostSetup; self.host_error = Some(e); }
-                else { self.join_error = Some(e); }
+            Event::Apps(apps) => {
+                self.apps = apps;
                 vec![]
             }
-            Event::Hosting { app, .. } => { self.starting = false; self.screen = Screen::HostingPlaceholder { app }; vec![] }
-            Event::AnswerReady { code } => { self.screen = Screen::AnswerPlaceholder { code }; vec![] }
+            Event::Error(e) => {
+                if self.starting {
+                    self.starting = false;
+                    self.screen = Screen::HostSetup;
+                    self.host_error = Some(e);
+                } else {
+                    self.join_error = Some(e);
+                }
+                vec![]
+            }
+            Event::Hosting { app, .. } => {
+                self.starting = false;
+                self.screen = Screen::HostingPlaceholder { app };
+                vec![]
+            }
+            Event::AnswerReady { code } => {
+                self.screen = Screen::AnswerPlaceholder { code };
+                vec![]
+            }
             _ => vec![],
         }
     }
-    pub fn on_tick(&mut self) -> Vec<Out> { vec![] }
+    pub fn on_tick(&mut self) -> Vec<Out> {
+        vec![]
+    }
 }
