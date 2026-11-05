@@ -25,7 +25,11 @@ impl TextField {
     }
     pub fn backspace(&mut self) {
         if self.cursor > 0 {
-            let prev = self.value[..self.cursor].chars().last().map(|c| c.len_utf8()).unwrap_or(0);
+            let prev = self.value[..self.cursor]
+                .chars()
+                .last()
+                .map(|c| c.len_utf8())
+                .unwrap_or(0);
             self.cursor -= prev;
             self.value.remove(self.cursor);
         }
@@ -37,13 +41,21 @@ impl TextField {
     }
     pub fn left(&mut self) {
         if self.cursor > 0 {
-            let prev = self.value[..self.cursor].chars().last().map(|c| c.len_utf8()).unwrap_or(0);
+            let prev = self.value[..self.cursor]
+                .chars()
+                .last()
+                .map(|c| c.len_utf8())
+                .unwrap_or(0);
             self.cursor -= prev;
         }
     }
     pub fn right(&mut self) {
         if self.cursor < self.value.len() {
-            let next = self.value[self.cursor..].chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+            let next = self.value[self.cursor..]
+                .chars()
+                .next()
+                .map(|c| c.len_utf8())
+                .unwrap_or(0);
             self.cursor += next;
         }
     }

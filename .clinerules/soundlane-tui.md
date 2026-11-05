@@ -8,3 +8,4 @@ You are the executor for the SoundLane ratatui frontend. A planner (Claude) writ
 - Do exactly the current prompt. No extra features, no refactors outside the prompt, no new dependencies unless the prompt lists them.
 - Keep Rust simple; do not guess crate APIs. Check docs.rs when unsure.
 - When finished, reply with: branch name, PR number, CI status, files changed, anything you were unsure about.
+- Before EVERY commit in tui/, run cargo fmt -p soundlane-tui and then cargo fmt -p soundlane-tui -- --check.

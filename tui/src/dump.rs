@@ -6,32 +6,23 @@ use ratatui::Terminal;
 pub fn dump() {
     let cases: Vec<(&str, App)> = vec![
         ("Welcome", App::new("me".into(), None)),
-        (
-            "HostSetup",
-            {
-                let mut a = App::new("me".into(), Some("stun:x".into()));
-                a.screen = Screen::HostSetup;
-                a.apps = vec!["spotify.exe".into(), "firefox".into()];
-                a
-            },
-        ),
-        (
-            "JoinSetup",
-            {
-                let mut a = App::new("me".into(), None);
-                a.screen = Screen::JoinSetup;
-                a.invite = "ABC".into();
-                a
-            },
-        ),
-        (
-            "Starting",
-            {
-                let mut a = App::new("me".into(), None);
-                a.screen = Screen::Starting;
-                a
-            },
-        ),
+        ("HostSetup", {
+            let mut a = App::new("me".into(), Some("stun:x".into()));
+            a.screen = Screen::HostSetup;
+            a.apps = vec!["spotify.exe".into(), "firefox".into()];
+            a
+        }),
+        ("JoinSetup", {
+            let mut a = App::new("me".into(), None);
+            a.screen = Screen::JoinSetup;
+            a.invite = "ABC".into();
+            a
+        }),
+        ("Starting", {
+            let mut a = App::new("me".into(), None);
+            a.screen = Screen::Starting;
+            a
+        }),
     ];
     for (name, app) in cases {
         let backend = TestBackend::new(100, 30);

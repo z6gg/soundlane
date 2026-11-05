@@ -1,6 +1,8 @@
-use ratatui::crossterm::event::{self, Event as CrosstermEvent, KeyCode, KeyEventKind, KeyModifiers};
 use crate::app::{App, Screen};
 use crate::ui;
+use ratatui::crossterm::event::{
+    self, Event as CrosstermEvent, KeyCode, KeyEventKind, KeyModifiers,
+};
 use soundlane_core::{CoreHandle, Event as CoreEvent};
 use std::io;
 use std::time::{Duration, Instant};
@@ -12,7 +14,11 @@ pub fn run(core: CoreHandle, mut app: App) -> io::Result<()> {
     res
 }
 
-fn loop_run(terminal: &mut ratatui::DefaultTerminal, core: &CoreHandle, app: &mut App) -> io::Result<()> {
+fn loop_run(
+    terminal: &mut ratatui::DefaultTerminal,
+    core: &CoreHandle,
+    app: &mut App,
+) -> io::Result<()> {
     let mut ended = false;
     let mut quit_deadline: Option<Instant> = None;
     loop {
@@ -25,19 +31,26 @@ fn loop_run(terminal: &mut ratatui::DefaultTerminal, core: &CoreHandle, app: &mu
                 f.render_widget(p, f.area());
             }
             Screen::AnswerPlaceholder { .. } => {
-                let p = ratatui::widgets::Paragraph::new("Answer ready - exchange screen comes next");
+                let p =
+                    ratatui::widgets::Paragraph::new("Answer ready - exchange screen comes next");
                 f.render_widget(p, f.area());
             }
         })?;
 
         while let Some(ev) = core.try_recv() {
-            if let CoreEvent::Ended { .. } = ev { ended = true; }
+            if let CoreEvent::Ended { .. } = ev {
+                ended = true;
+            }
             let outs = app.on_core(ev);
             for o in outs {
-                if let crate::app::Out::Core(c) = o { core.send(c); }
+                if let crate::app::Out::Core(c) = o {
+                    core.send(c);
+                }
             }
         }
-        if ended { break; }
+        if ended {
+            break;
+        }
 
         if event::poll(Duration::from_millis(50))? {
             if let CrosstermEvent::Key(key) = event::read()? {
@@ -58,7 +71,9 @@ fn loop_run(terminal: &mut ratatui::DefaultTerminal, core: &CoreHandle, app: &mu
             }
         }
         if let Some(d) = quit_deadline {
-            if Instant::now() >= d { break; }
+            if Instant::now() >= d {
+                break;
+            }
         }
     }
     Ok(())
