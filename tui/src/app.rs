@@ -70,22 +70,42 @@ impl App {
     pub fn on_key(&mut self, key: &str) -> Vec<Out> {
         match self.screen {
             Screen::Welcome => match key {
-                "n" => { self.screen = Screen::HostSetup; vec![] } // placeholder name edit toggle
-                "s" => { self.stun = !self.stun; vec![] }
-                "H" => { self.screen = Screen::HostSetup; vec![] }
-                "J" => { self.screen = Screen::JoinSetup; vec![] }
-                "Q" => { vec![Out::Quit] }
+                "n" => {
+                    self.screen = Screen::HostSetup;
+                    vec![]
+                } // placeholder name edit toggle
+                "s" => {
+                    self.stun = !self.stun;
+                    vec![]
+                }
+                "H" => {
+                    self.screen = Screen::HostSetup;
+                    vec![]
+                }
+                "J" => {
+                    self.screen = Screen::JoinSetup;
+                    vec![]
+                }
+                "Q" => {
+                    vec![Out::Quit]
+                }
                 _ => vec![],
             },
             Screen::HostSetup => {
-                if key == "Esc" { self.screen = Screen::Welcome; return vec![]; }
+                if key == "Esc" {
+                    self.screen = Screen::Welcome;
+                    return vec![];
+                }
                 if key == "F5" || key == "Enter" {
                     return self.submit_host();
                 }
                 vec![]
             }
             Screen::JoinSetup => {
-                if key == "Esc" { self.screen = Screen::Welcome; return vec![]; }
+                if key == "Esc" {
+                    self.screen = Screen::Welcome;
+                    return vec![];
+                }
                 if key == "F5" || key == "Enter" {
                     return self.submit_join();
                 }
