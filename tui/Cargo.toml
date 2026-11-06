@@ -1,0 +1,15 @@
+[package]
+name = "soundlane-tui"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "soundlane-tui"
+path = "src/main.rs"
+
+[dependencies]
+soundlane-core = { path = "../core" }
+ratatui = "0.30.2"
+crossterm = "0.29.0"
+clap = { version = "4", features = ["derive"] }
+arboard = "3"
