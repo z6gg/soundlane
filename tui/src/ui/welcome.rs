@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::theme;
+use crate::ui::text_field_scroll_and_cursor;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
@@ -66,9 +67,25 @@ pub fn render(f: &mut Frame, app: &App) {
     let name_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(theme::border_normal())
-        .title(" Display Name (type to edit) ");
-    let name_p = Paragraph::new(Span::styled(app.name.value(), theme::text())).block(name_block);
+        .border_style(if app.welcome_editing_name {
+            theme::border_focus()
+        } else {
+            theme::border_normal()
+        })
+        .title(if app.welcome_editing_name {
+            " ◉ Display Name (Enter/Esc to finish) "
+        } else {
+            " Display Name (press 'e' to edit) "
+        });
+    let scroll_x = text_field_scroll_and_cursor(
+        f,
+        rows[1],
+        app.name.cursor(),
+        app.welcome_editing_name && app.modal == crate::screens::Modal::None,
+    );
+    let name_p = Paragraph::new(Span::styled(app.name.value(), theme::text()))
+        .scroll((0, scroll_x))
+        .block(name_block);
     f.render_widget(name_p, rows[1]);
 
     // STUN toggle line
@@ -108,6 +125,8 @@ pub fn render(f: &mut Frame, app: &App) {
 
     // Bottom hint
     let footer = Paragraph::new(Line::from(vec![
+        Span::styled("e", theme::bold()),
+        Span::raw(" Name  •  "),
         Span::styled("H", theme::bold()),
         Span::raw(" Host  •  "),
         Span::styled("J", theme::bold()),

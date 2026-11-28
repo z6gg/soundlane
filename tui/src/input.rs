@@ -24,7 +24,6 @@ impl TextField {
         &self.value
     }
 
-    #[allow(dead_code)]
     pub fn cursor(&self) -> usize {
         self.cursor
     }

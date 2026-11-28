@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::screens::Modal;
 use crate::theme;
+use crate::ui::text_field_scroll_and_cursor;
 use crate::ui::welcome::centered_rect;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout};
 use ratatui::text::{Line, Span};
@@ -27,7 +28,7 @@ pub fn render(f: &mut Frame, app: &App) {
 }
 
 fn render_help(f: &mut Frame, app: &App) {
-    let area = centered_rect(68, 22, f.area());
+    let area = centered_rect(68, 26, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -295,7 +296,10 @@ fn render_select_source(f: &mut Frame, app: &App, for_handoff: bool, _for_guest_
         .title(" Or Specific Process / PID ")
         .borders(Borders::ALL)
         .border_style(theme::border_normal());
+    let manual_scroll =
+        text_field_scroll_and_cursor(f, chunks[2], app.source_modal_text.cursor(), true);
     let manual_p = Paragraph::new(Span::styled(app.source_modal_text.value(), theme::text()))
+        .scroll((0, manual_scroll))
         .block(manual_block);
     f.render_widget(manual_p, chunks[2]);
 
@@ -321,14 +325,10 @@ fn render_view_logs(f: &mut Frame, app: &App) {
 
     let max_lines = inner.height as usize;
     let total = app.logs.len();
-    let scroll = app.log_scroll;
+    let scroll = app.log_scroll.min(total.saturating_sub(1));
 
-    let start = if total > max_lines {
-        total.saturating_sub(max_lines + scroll)
-    } else {
-        0
-    };
     let end = total.saturating_sub(scroll).min(total);
+    let start = end.saturating_sub(max_lines);
 
     let mut lines = Vec::new();
     if app.logs.is_empty() {

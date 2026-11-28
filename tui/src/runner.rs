@@ -1,5 +1,5 @@
 use crate::app::{App, Out};
-use crate::screens::ToastKind;
+use crate::screens::{Screen, ToastKind};
 use crate::ui;
 use arboard::Clipboard;
 use crossterm::event::{self, Event as CrossEvent, KeyEventKind};
@@ -23,6 +23,8 @@ where
     let mut quit_deadline: Option<Instant> = None;
 
     loop {
+        app.terminal_width = terminal.size().map(|s| s.width).unwrap_or(100);
+
         // 1. Draw current state
         terminal.draw(|f| ui::draw(f, &app))?;
 
@@ -32,14 +34,24 @@ where
             .unwrap_or_else(|| Duration::from_millis(0));
 
         if event::poll(timeout)? {
-            // Drain all available keys in a burst (Windows paste handling)
+            // Drain all available events in a burst (Windows paste handling)
             loop {
-                if let CrossEvent::Key(key) = event::read()? {
-                    // Ignore release events on Windows
-                    if key.kind == KeyEventKind::Press {
-                        let outs = app.on_key(key);
+                match event::read()? {
+                    CrossEvent::Key(key) => {
+                        // Ignore release events on Windows
+                        if key.kind == KeyEventKind::Press {
+                            let outs = app.on_key(key);
+                            handle_outs(&outs, &mut app, &core, &mut clipboard, &mut quit_deadline);
+                        }
+                    }
+                    CrossEvent::Paste(text) => {
+                        let outs = app.on_paste(text);
                         handle_outs(&outs, &mut app, &core, &mut clipboard, &mut quit_deadline);
                     }
+                    CrossEvent::Resize(w, _) => {
+                        app.terminal_width = w;
+                    }
+                    _ => {}
                 }
 
                 if !event::poll(Duration::from_millis(0))? {
@@ -117,9 +129,13 @@ fn handle_outs(
                 }
             }
             Out::Quit => {
-                core.send(Command::Quit);
-                // Give core up to 2 seconds to shut down cleanly
-                *quit_deadline = Some(Instant::now() + Duration::from_secs(2));
+                if matches!(app.screen, Screen::Ended { .. }) {
+                    app.should_quit = true;
+                } else {
+                    core.send(Command::Quit);
+                    // Give core up to 2 seconds to shut down cleanly
+                    *quit_deadline = Some(Instant::now() + Duration::from_secs(2));
+                }
             }
         }
     }

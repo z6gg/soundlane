@@ -10,9 +10,27 @@ use crate::app::App;
 use crate::screens::Screen;
 use crate::theme;
 use crate::ui::welcome::centered_rect;
-use ratatui::layout::Alignment;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::Frame;
+
+pub fn text_field_scroll_and_cursor(
+    f: &mut Frame,
+    box_area: Rect,
+    cursor: usize,
+    active: bool,
+) -> u16 {
+    let inner_w = box_area.width.saturating_sub(2) as usize;
+    if inner_w == 0 || box_area.height < 3 {
+        return 0;
+    }
+    let scroll_x = cursor.saturating_sub(inner_w.saturating_sub(1));
+    if active {
+        let rel_x = (cursor - scroll_x).min(inner_w.saturating_sub(1)) as u16;
+        f.set_cursor_position((box_area.x + 1 + rel_x, box_area.y + 1));
+    }
+    scroll_x as u16
+}
 
 pub fn draw(f: &mut Frame, app: &App) {
     match &app.screen {
@@ -44,7 +62,7 @@ fn render_starting(f: &mut Frame, message: &str) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let text = format!("\n⏳ {message}\n\n[Esc] Cancel");
+    let text = format!("\n⏳ {message}\n\n[Esc] Quit");
     let p = Paragraph::new(text)
         .alignment(Alignment::Center)
         .style(theme::primary());

@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::screens::HostField;
 use crate::theme;
+use crate::ui::text_field_scroll_and_cursor;
 use crate::ui::welcome::centered_rect;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout};
 use ratatui::text::{Line, Span};
@@ -38,7 +39,7 @@ pub fn render(f: &mut Frame, app: &App) {
 
     // Platform Hint
     let platform_hint = if cfg!(windows) {
-        "Windows: capture application audio directly (e.g. spotify.exe, chrome.exe) or PID"
+        "Windows: capture app audio (e.g. spotify.exe, chrome.exe) or PID"
     } else if cfg!(target_os = "linux") {
         "Linux: PulseAudio/PipeWire per-application sink capture"
     } else {
@@ -108,6 +109,12 @@ pub fn render(f: &mut Frame, app: &App) {
         } else {
             " Or Specific Process / PID "
         });
+    let text_scroll = text_field_scroll_and_cursor(
+        f,
+        chunks[2],
+        app.host_setup.source_text.cursor(),
+        is_text_active && app.modal == crate::screens::Modal::None,
+    );
     f.render_widget(
         Paragraph::new(Span::styled(
             if app.host_setup.source_text.is_empty() && !is_text_active {
@@ -121,6 +128,7 @@ pub fn render(f: &mut Frame, app: &App) {
                 theme::text()
             },
         ))
+        .scroll((0, text_scroll))
         .block(text_block),
         chunks[2],
     );
@@ -139,6 +147,12 @@ pub fn render(f: &mut Frame, app: &App) {
         } else {
             " Opus Bitrate (kbps) "
         });
+    text_field_scroll_and_cursor(
+        f,
+        chunks[3],
+        app.host_setup.bitrate.cursor(),
+        is_bitrate_active && app.modal == crate::screens::Modal::None,
+    );
     f.render_widget(
         Paragraph::new(format!("{} kbps", app.host_setup.bitrate.value())).block(bitrate_block),
         chunks[3],
@@ -210,6 +224,12 @@ pub fn render(f: &mut Frame, app: &App) {
         } else {
             " TURN Relay (Optional) "
         });
+    let turn_scroll = text_field_scroll_and_cursor(
+        f,
+        chunks[5],
+        app.host_setup.turn.cursor(),
+        is_turn_active && app.modal == crate::screens::Modal::None,
+    );
     f.render_widget(
         Paragraph::new(Span::styled(
             if app.host_setup.turn.is_empty() && !is_turn_active {
@@ -223,6 +243,7 @@ pub fn render(f: &mut Frame, app: &App) {
                 theme::text()
             },
         ))
+        .scroll((0, turn_scroll))
         .block(turn_block),
         chunks[5],
     );
