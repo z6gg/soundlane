@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::screens::JoinField;
 use crate::theme;
+use crate::ui::text_field_scroll_and_cursor;
 use crate::ui::welcome::centered_rect;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout};
 use ratatui::text::{Line, Span};
@@ -87,8 +88,16 @@ pub fn render(f: &mut Frame, app: &App) {
         } else {
             " Your Display Name "
         });
+    let name_scroll = text_field_scroll_and_cursor(
+        f,
+        chunks[2],
+        app.join_setup.name.cursor(),
+        is_name_active && app.modal == crate::screens::Modal::None,
+    );
     f.render_widget(
-        Paragraph::new(Span::styled(app.join_setup.name.value(), theme::text())).block(name_block),
+        Paragraph::new(Span::styled(app.join_setup.name.value(), theme::text()))
+            .scroll((0, name_scroll))
+            .block(name_block),
         chunks[2],
     );
 
@@ -106,6 +115,12 @@ pub fn render(f: &mut Frame, app: &App) {
         } else {
             " Playout Trim (ms) "
         });
+    text_field_scroll_and_cursor(
+        f,
+        chunks[3],
+        app.join_setup.trim.cursor(),
+        is_trim_active && app.modal == crate::screens::Modal::None,
+    );
     f.render_widget(
         Paragraph::new(format!("{} ms", app.join_setup.trim.value())).block(trim_block),
         chunks[3],
@@ -125,6 +140,12 @@ pub fn render(f: &mut Frame, app: &App) {
         } else {
             " TURN Relay (Optional) "
         });
+    let turn_scroll = text_field_scroll_and_cursor(
+        f,
+        chunks[4],
+        app.join_setup.turn.cursor(),
+        is_turn_active && app.modal == crate::screens::Modal::None,
+    );
     f.render_widget(
         Paragraph::new(Span::styled(
             if app.join_setup.turn.is_empty() && !is_turn_active {
@@ -138,6 +159,7 @@ pub fn render(f: &mut Frame, app: &App) {
                 theme::text()
             },
         ))
+        .scroll((0, turn_scroll))
         .block(turn_block),
         chunks[4],
     );
@@ -166,10 +188,8 @@ pub fn render(f: &mut Frame, app: &App) {
     f.render_widget(submit_btn, chunks[6]);
 
     // Hint
-    let hint = Paragraph::new(
-        "Tab/Down: Next  •  BackTab/Up: Prev  •  Ctrl+V: Paste  •  F5/Enter: Join  •  Esc: Cancel",
-    )
-    .alignment(Alignment::Center)
-    .style(theme::dim());
+    let hint = Paragraph::new("Tab/↑↓: Nav  •  Ctrl+V: Paste  •  F5/Enter: Join  •  Esc: Back")
+        .alignment(Alignment::Center)
+        .style(theme::dim());
     f.render_widget(hint, chunks[7]);
 }

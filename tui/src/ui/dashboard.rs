@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::screens::DashboardFocus;
 use crate::theme;
+use crate::ui::text_field_scroll_and_cursor;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Gauge, List, ListItem, Paragraph, Wrap};
@@ -180,7 +181,7 @@ fn render_peers(f: &mut Frame, app: &App, area: Rect) {
                 theme::dim(),
             )));
             items.push(ListItem::new(Span::styled(
-                "Press 'i' to invite friend",
+                "Press 'i' to invite",
                 theme::primary(),
             )));
         } else {
@@ -280,14 +281,10 @@ fn render_chat(f: &mut Frame, app: &App, area: Rect) {
     // Messages history
     let max_lines = chunks[0].height as usize;
     let total_msgs = app.chat.len();
-    let scroll_offset = app.chat_scroll;
+    let scroll_offset = app.chat_scroll.min(total_msgs.saturating_sub(1));
 
-    let start_idx = if total_msgs > max_lines {
-        total_msgs.saturating_sub(max_lines + scroll_offset)
-    } else {
-        0
-    };
     let end_idx = total_msgs.saturating_sub(scroll_offset).min(total_msgs);
+    let start_idx = end_idx.saturating_sub(max_lines);
 
     let mut msg_lines = Vec::new();
     if app.chat.is_empty() {
@@ -335,7 +332,15 @@ fn render_chat(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(app.chat_input.value(), theme::text())
     };
 
-    let input_p = Paragraph::new(input_text).block(input_block);
+    let input_scroll = text_field_scroll_and_cursor(
+        f,
+        chunks[1],
+        app.chat_input.cursor(),
+        is_focused && app.modal == crate::screens::Modal::None,
+    );
+    let input_p = Paragraph::new(input_text)
+        .scroll((0, input_scroll))
+        .block(input_block);
     f.render_widget(input_p, chunks[1]);
 }
 
@@ -461,7 +466,7 @@ fn render_health_and_controls(f: &mut Frame, app: &App, area: Rect) {
                 if app.hosting_monitored {
                     "Enabled"
                 } else {
-                    "Host Muted"
+                    "Off"
                 },
                 theme::text(),
             ),
@@ -496,9 +501,9 @@ fn render_toasts(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_key_hints(f: &mut Frame, app: &App, area: Rect) {
     let hints = if app.role == Role::Host {
-        "Tab: Switch Focus  •  i: New Invite  •  Space: Play/Pause  •  +/-: Vol  •  a/d: Stream  •  A/D: Media  •  k: Kick  •  h: Handoff  •  ?: Help  •  q: Quit"
+        "Tab:Focus • /:Chat • i:Invite • Spc:Play • +/-:Vol • k:Kick • h:Handoff • ?:Help • q:Quit"
     } else {
-        "Tab: Switch Focus  •  Space: Play/Pause  •  +/-: Vol  •  s: Stream App  •  S: Stop  •  [/]: Trim  •  ?: Help  •  q: Quit"
+        "Tab:Focus • /:Chat • Spc:Play • +/-:Vol • s/S:Stream • [/]:Trim • l:Logs • ?:Help • q:Quit"
     };
 
     let p = Paragraph::new(hints)

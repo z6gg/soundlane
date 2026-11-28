@@ -59,11 +59,10 @@ pub fn render_host_exchange(f: &mut Frame, app: &App) {
 
     // STUN warning
     if !app.stun {
-        let warning = Paragraph::new(
-            "⚠ Pure P2P mode: works on LAN/VPN/IPv6 only. Friend on another network? Use STUN.",
-        )
-        .alignment(Alignment::Center)
-        .style(theme::warning());
+        let warning =
+            Paragraph::new("⚠ Pure P2P (LAN/VPN/IPv6). Friend on another network? Use STUN.")
+                .alignment(Alignment::Center)
+                .style(theme::warning());
         f.render_widget(warning, chunks[2]);
     } else {
         let ok = Paragraph::new("✓ Public STUN enabled for home NAT traversal.")
@@ -93,23 +92,31 @@ pub fn render_host_exchange(f: &mut Frame, app: &App) {
     // Buttons / actions
     let actions = Paragraph::new(vec![Line::from(vec![
         Span::styled(" [c] ", theme::selected()),
-        Span::raw(" Copy Invite Code    "),
+        Span::raw(" Copy Invite   "),
         Span::styled(" [Ctrl+V] ", theme::selected()),
-        Span::raw(" Paste Answer Code    "),
+        Span::raw(" Paste   "),
         Span::styled(" [Enter] ", theme::primary()),
-        Span::raw(" Submit Answer    "),
+        Span::raw(" Submit   "),
         Span::styled(" [Esc] ", theme::dim()),
         Span::raw(" Cancel"),
     ])])
     .alignment(Alignment::Center);
     f.render_widget(actions, chunks[4]);
 
-    let footer = Paragraph::new(
-        "Once your friend's answer is submitted, the session connects automatically.",
-    )
-    .alignment(Alignment::Center)
-    .style(theme::dim());
-    f.render_widget(footer, chunks[5]);
+    if let Some(diag) = &app.connect_diagnosis {
+        let diag_p = Paragraph::new(diag.as_str())
+            .alignment(Alignment::Center)
+            .style(theme::error())
+            .wrap(Wrap { trim: true });
+        f.render_widget(diag_p, chunks[5]);
+    } else {
+        let footer = Paragraph::new(
+            "Once your friend's answer is submitted, the session connects automatically.",
+        )
+        .alignment(Alignment::Center)
+        .style(theme::dim());
+        f.render_widget(footer, chunks[5]);
+    }
 }
 
 pub fn render_guest_exchange(f: &mut Frame, app: &App) {
@@ -176,13 +183,13 @@ pub fn render_guest_exchange(f: &mut Frame, app: &App) {
         Span::styled(" [c] ", theme::selected()),
         Span::raw(" Copy Answer Code      "),
         Span::styled(" [Esc] ", theme::dim()),
-        Span::raw(" Back to Join Setup"),
+        Span::raw(" Quit"),
     ]))
     .alignment(Alignment::Center);
     f.render_widget(actions, chunks[3]);
 
     // Diagnosis if connection failed
-    if let Some(diag) = &app.guest_diagnosis {
+    if let Some(diag) = &app.connect_diagnosis {
         let diag_block = Block::default()
             .title(" Connection Diagnosis ")
             .borders(Borders::ALL)

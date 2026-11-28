@@ -27,7 +27,7 @@ pub struct App {
     pub invite_code: String,
     pub answer_code_input: TextField,
     pub guest_answer_code: String,
-    pub guest_diagnosis: Option<String>,
+    pub connect_diagnosis: Option<String>,
     pub hosting_app: String,
     pub hosting_delay_ms: u32,
     pub hosting_monitored: bool,
@@ -49,6 +49,9 @@ pub struct App {
     pub logs: Vec<String>,
     pub log_scroll: usize,
     pub should_quit: bool,
+    pub welcome_editing_name: bool,
+    pub terminal_width: u16,
+    awaiting_answer_result: bool,
     last_screen_before_starting: Screen,
 }
 
@@ -68,7 +71,7 @@ impl App {
             invite_code: String::new(),
             answer_code_input: TextField::new(),
             guest_answer_code: String::new(),
-            guest_diagnosis: None,
+            connect_diagnosis: None,
             hosting_app: String::new(),
             hosting_delay_ms: 0,
             hosting_monitored: false,
@@ -82,7 +85,7 @@ impl App {
             trim_ms: 0,
             can_stream: false,
             can_media: false,
-            dashboard_focus: DashboardFocus::Chat,
+            dashboard_focus: DashboardFocus::Peers,
             modal: Modal::None,
             source_modal_text: TextField::new(),
             source_modal_selected_idx: 0,
@@ -90,6 +93,9 @@ impl App {
             logs: Vec::new(),
             log_scroll: 0,
             should_quit: false,
+            welcome_editing_name: false,
+            terminal_width: 100,
+            awaiting_answer_result: false,
             last_screen_before_starting: Screen::Welcome,
         };
         app.join_setup.name = TextField::with_value(name);
@@ -123,6 +129,10 @@ impl App {
         }
 
         match &self.screen {
+            Screen::Welcome if self.welcome_editing_name => {
+                self.name.insert_str(&clean);
+                self.join_setup.name.set(self.name.value());
+            }
             Screen::ExchangeHost => {
                 self.answer_code_input.insert_str(&clean);
             }
@@ -131,11 +141,15 @@ impl App {
                     self.join_setup.invite_code.insert_str(&clean);
                 } else if self.join_setup.active_field == JoinField::Name {
                     self.join_setup.name.insert_str(&clean);
+                } else if self.join_setup.active_field == JoinField::Turn {
+                    self.join_setup.turn.insert_str(&clean);
                 }
             }
             Screen::HostSetup => {
                 if self.host_setup.active_field == HostField::SourceText {
                     self.host_setup.source_text.insert_str(&clean);
+                } else if self.host_setup.active_field == HostField::Turn {
+                    self.host_setup.turn.insert_str(&clean);
                 }
             }
             Screen::Dashboard if self.dashboard_focus == DashboardFocus::Chat => {
@@ -167,7 +181,7 @@ impl App {
             Screen::JoinSetup => self.handle_join_setup_key(key),
             Screen::Starting { .. } => {
                 if key.code == KeyCode::Esc {
-                    self.screen = self.last_screen_before_starting.clone();
+                    self.modal = Modal::ConfirmQuit;
                 }
                 Vec::new()
             }
@@ -197,7 +211,7 @@ impl App {
             Modal::ConfirmQuit => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                     self.modal = Modal::None;
-                    vec![Out::Core(Command::Quit), Out::Quit]
+                    vec![Out::Quit]
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     self.modal = Modal::None;
@@ -235,10 +249,7 @@ impl App {
             }
             Modal::HandoffRequested { .. } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-                    self.modal = Modal::SelectSource {
-                        for_handoff: true,
-                        for_guest_stream: false,
-                    };
+                    self.open_select_source_modal(true, false);
                     vec![Out::Core(Command::ListApps)]
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -251,6 +262,9 @@ impl App {
                 for_handoff,
                 for_guest_stream,
             } => {
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('v') {
+                    return vec![Out::PasteFromClipboard];
+                }
                 let for_h = *for_handoff;
                 let for_g = *for_guest_stream;
                 match key.code {
@@ -303,18 +317,19 @@ impl App {
                 }
             }
             Modal::ViewLogs => {
+                let max_scroll = self.logs.len().saturating_sub(1);
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('l') | KeyCode::Char('L') => {
                         self.modal = Modal::None;
                     }
                     KeyCode::Up => {
-                        self.log_scroll = self.log_scroll.saturating_add(1);
+                        self.log_scroll = self.log_scroll.saturating_add(1).min(max_scroll);
                     }
                     KeyCode::Down => {
                         self.log_scroll = self.log_scroll.saturating_sub(1);
                     }
                     KeyCode::PageUp => {
-                        self.log_scroll = self.log_scroll.saturating_add(10);
+                        self.log_scroll = self.log_scroll.saturating_add(10).min(max_scroll);
                     }
                     KeyCode::PageDown => {
                         self.log_scroll = self.log_scroll.saturating_sub(10);
@@ -327,8 +342,37 @@ impl App {
         }
     }
 
+    fn open_select_source_modal(&mut self, for_handoff: bool, for_guest_stream: bool) {
+        self.source_modal_text.clear();
+        self.source_modal_selected_idx = 0;
+        self.modal = Modal::SelectSource {
+            for_handoff,
+            for_guest_stream,
+        };
+    }
+
     fn handle_welcome_key(&mut self, key: KeyEvent) -> Vec<Out> {
+        if self.welcome_editing_name {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('v') {
+                return vec![Out::PasteFromClipboard];
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Tab => {
+                    self.welcome_editing_name = false;
+                }
+                _ => {
+                    self.name.handle_key(&key);
+                    self.join_setup.name.set(self.name.value());
+                }
+            }
+            return Vec::new();
+        }
+
         match key.code {
+            KeyCode::Char('e') | KeyCode::Char('E') | KeyCode::Tab | KeyCode::Enter => {
+                self.welcome_editing_name = true;
+                Vec::new()
+            }
             KeyCode::Char('h') | KeyCode::Char('H') => {
                 self.screen = Screen::HostSetup;
                 vec![Out::Core(Command::ListApps)]
@@ -354,15 +398,15 @@ impl App {
                 self.modal = Modal::Help;
                 Vec::new()
             }
-            _ => {
-                self.name.handle_key(&key);
-                self.join_setup.name.set(self.name.value());
-                Vec::new()
-            }
+            _ => Vec::new(),
         }
     }
 
     fn handle_host_setup_key(&mut self, key: KeyEvent) -> Vec<Out> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('v') {
+            return vec![Out::PasteFromClipboard];
+        }
+
         match key.code {
             KeyCode::Esc => {
                 self.screen = Screen::Welcome;
@@ -611,7 +655,10 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Char('c') | KeyCode::Char('C') => {
+            KeyCode::Char('c') | KeyCode::Char('C')
+                if self.answer_code_input.is_empty()
+                    || key.modifiers.contains(KeyModifiers::ALT) =>
+            {
                 if !self.invite_code.is_empty() {
                     self.toast("Invite code copied to clipboard", ToastKind::Success);
                     vec![Out::CopyToClipboard(self.invite_code.clone())]
@@ -620,6 +667,7 @@ impl App {
                 }
             }
             KeyCode::Esc => {
+                self.awaiting_answer_result = false;
                 self.screen = Screen::Dashboard;
                 vec![Out::Core(Command::CancelInvite)]
             }
@@ -627,6 +675,8 @@ impl App {
                 let code = self.answer_code_input.value().trim().to_string();
                 if !code.is_empty() {
                     self.answer_code_input.clear();
+                    self.awaiting_answer_result = true;
+                    self.connect_diagnosis = None;
                     vec![Out::Core(Command::SubmitAnswer(code))]
                 } else {
                     Vec::new()
@@ -650,30 +700,35 @@ impl App {
                 }
             }
             KeyCode::Esc => {
-                if self.guest_diagnosis.is_some() {
-                    self.screen = Screen::JoinSetup;
-                }
+                self.modal = Modal::ConfirmQuit;
                 Vec::new()
             }
             _ => Vec::new(),
         }
     }
 
-    fn handle_dashboard_key(&mut self, key: KeyEvent) -> Vec<Out> {
-        if key.code == KeyCode::Tab {
-            self.dashboard_focus = match self.dashboard_focus {
-                DashboardFocus::Chat => DashboardFocus::Peers,
-                DashboardFocus::Peers => DashboardFocus::Health,
-                DashboardFocus::Health => DashboardFocus::Chat,
-            };
-            return Vec::new();
+    fn visible_dashboard_panels(&self) -> &'static [DashboardFocus] {
+        if self.terminal_width >= 85 {
+            &[
+                DashboardFocus::Chat,
+                DashboardFocus::Peers,
+                DashboardFocus::Health,
+            ]
+        } else if self.terminal_width >= 60 {
+            &[DashboardFocus::Chat, DashboardFocus::Peers]
+        } else {
+            &[DashboardFocus::Chat]
         }
+    }
 
-        if key.code == KeyCode::BackTab {
-            self.dashboard_focus = match self.dashboard_focus {
-                DashboardFocus::Chat => DashboardFocus::Health,
-                DashboardFocus::Health => DashboardFocus::Peers,
-                DashboardFocus::Peers => DashboardFocus::Chat,
+    fn handle_dashboard_key(&mut self, key: KeyEvent) -> Vec<Out> {
+        if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
+            let panels = self.visible_dashboard_panels();
+            let pos = panels.iter().position(|&p| p == self.dashboard_focus);
+            self.dashboard_focus = match (pos, key.code == KeyCode::Tab) {
+                (Some(i), true) => panels[(i + 1) % panels.len()],
+                (Some(i), false) => panels[(i + panels.len() - 1) % panels.len()],
+                (None, _) => panels[0],
             };
             return Vec::new();
         }
@@ -685,20 +740,27 @@ impl App {
 
             match key.code {
                 KeyCode::Esc => {
-                    self.dashboard_focus = DashboardFocus::Peers;
+                    let panels = self.visible_dashboard_panels();
+                    self.dashboard_focus = if panels.contains(&DashboardFocus::Peers) {
+                        DashboardFocus::Peers
+                    } else {
+                        DashboardFocus::Chat
+                    };
                     Vec::new()
                 }
                 KeyCode::Enter => {
                     let msg = self.chat_input.value().trim().to_string();
                     if !msg.is_empty() {
                         self.chat_input.clear();
+                        self.chat_scroll = 0;
                         vec![Out::Core(Command::SendChat(msg))]
                     } else {
                         Vec::new()
                     }
                 }
                 KeyCode::PageUp => {
-                    self.chat_scroll = self.chat_scroll.saturating_add(5);
+                    let max_scroll = self.chat.len().saturating_sub(1);
+                    self.chat_scroll = self.chat_scroll.saturating_add(5).min(max_scroll);
                     Vec::new()
                 }
                 KeyCode::PageDown => {
@@ -850,10 +912,7 @@ impl App {
     fn handle_guest_dashboard_key(&mut self, key: KeyEvent) -> Vec<Out> {
         match key.code {
             KeyCode::Char('s') => {
-                self.modal = Modal::SelectSource {
-                    for_handoff: false,
-                    for_guest_stream: true,
-                };
+                self.open_select_source_modal(false, true);
                 vec![Out::Core(Command::ListApps)]
             }
             KeyCode::Char('S') => vec![Out::Core(Command::StopStream)],
@@ -894,6 +953,8 @@ impl App {
             }
             Event::InviteReady { code, stun } => {
                 self.invite_code = code;
+                self.awaiting_answer_result = false;
+                self.connect_diagnosis = None;
                 self.screen = Screen::ExchangeHost;
                 if !stun && !self.stun {
                     self.toast(
@@ -919,6 +980,8 @@ impl App {
                 vec![Out::Core(Command::Status)]
             }
             Event::PeerJoined { id, name } => {
+                self.awaiting_answer_result = false;
+                self.connect_diagnosis = None;
                 self.toast(format!("[+] {name} joined (peer {id})"), ToastKind::Success);
                 if self.screen == Screen::ExchangeHost {
                     self.screen = Screen::Dashboard;
@@ -983,6 +1046,9 @@ impl App {
             }
             Event::Apps(apps) => {
                 self.running_apps = apps;
+                let max_idx = self.running_apps.len().saturating_sub(1);
+                self.host_setup.selected_app_idx = self.host_setup.selected_app_idx.min(max_idx);
+                self.source_modal_selected_idx = self.source_modal_selected_idx.min(max_idx);
                 Vec::new()
             }
             Event::HandoffRequested { from } => {
@@ -995,6 +1061,12 @@ impl App {
             }
             Event::RoleChanged(role) => {
                 self.role = role.clone();
+                if role == Role::Host {
+                    self.latency = None;
+                } else {
+                    self.peers.clear();
+                    self.selected_peer_idx = 0;
+                }
                 self.toast(
                     format!(
                         "Role changed: you are now {}",
@@ -1017,13 +1089,25 @@ impl App {
                 Vec::new()
             }
             Event::ConnectFailed { diagnosis } => {
-                self.guest_diagnosis = Some(diagnosis.clone());
+                self.awaiting_answer_result = false;
+                self.connect_diagnosis = Some(diagnosis.clone());
                 self.logs.push(format!("[connect failed] {diagnosis}"));
-                self.toast("Could not connect to host", ToastKind::Error);
+                if self.logs.len() > 200 {
+                    self.logs.remove(0);
+                }
+                let msg = if self.role == Role::Host {
+                    "Could not connect to peer"
+                } else {
+                    "Could not connect to host"
+                };
+                self.toast(msg, ToastKind::Error);
                 Vec::new()
             }
             Event::Error(e) => {
                 self.logs.push(format!("[error] {e}"));
+                if self.logs.len() > 200 {
+                    self.logs.remove(0);
+                }
                 if matches!(self.screen, Screen::Starting { .. }) {
                     if self.last_screen_before_starting == Screen::HostSetup {
                         self.host_setup.error = Some(e.clone());
@@ -1032,9 +1116,17 @@ impl App {
                         self.join_setup.error = Some(e.clone());
                         self.screen = Screen::JoinSetup;
                     }
+                    self.toast(e, ToastKind::Error);
+                    Vec::new()
+                } else if self.screen == Screen::ExchangeHost && self.awaiting_answer_result {
+                    self.awaiting_answer_result = false;
+                    self.invite_code.clear();
+                    self.toast(e, ToastKind::Error);
+                    vec![Out::Core(Command::NewInvite)]
+                } else {
+                    self.toast(e, ToastKind::Error);
+                    Vec::new()
                 }
-                self.toast(e, ToastKind::Error);
-                Vec::new()
             }
             Event::Ended { reason } => {
                 self.screen = Screen::Ended { reason };
@@ -1186,5 +1278,141 @@ mod tests {
         } else {
             panic!("Expected Command::SetVolume");
         }
+    }
+
+    #[test]
+    fn test_welcome_name_editing_allows_hotkey_letters() {
+        let mut app = App::new("me".into(), None, true);
+        let _ = app.on_key(KeyEvent::from(KeyCode::Char('e')));
+        assert!(app.welcome_editing_name);
+
+        for c in ['j', 'o', 's', 'h', 'q', '?'] {
+            let outs = app.on_key(KeyEvent::from(KeyCode::Char(c)));
+            assert!(outs.is_empty());
+            assert_eq!(app.screen, Screen::Welcome);
+            assert_eq!(app.modal, Modal::None);
+        }
+        assert_eq!(app.name.value(), "mejoshq?");
+        assert_eq!(app.join_setup.name.value(), "mejoshq?");
+
+        let _ = app.on_key(KeyEvent::from(KeyCode::Enter));
+        assert!(!app.welcome_editing_name);
+        let outs = app.on_key(KeyEvent::from(KeyCode::Char('q')));
+        assert!(matches!(outs[0], Out::Quit));
+    }
+
+    #[test]
+    fn test_exchange_host_c_copies_only_when_empty() {
+        let mut app = App::new("host".into(), None, true);
+        app.screen = Screen::ExchangeHost;
+        app.invite_code = "O-INVITE".into();
+
+        // When answer input is empty, 'c' copies invite
+        let outs = app.on_key(KeyEvent::from(KeyCode::Char('c')));
+        assert!(matches!(&outs[0], Out::CopyToClipboard(s) if s == "O-INVITE"));
+
+        // When typing an answer code, 'c' and 'C' are inserted into input
+        let _ = app.on_key(KeyEvent::from(KeyCode::Char('A')));
+        let _ = app.on_key(KeyEvent::from(KeyCode::Char('-')));
+        let outs_c = app.on_key(KeyEvent::from(KeyCode::Char('c')));
+        let outs_cap = app.on_key(KeyEvent::from(KeyCode::Char('C')));
+        assert!(outs_c.is_empty());
+        assert!(outs_cap.is_empty());
+        assert_eq!(app.answer_code_input.value(), "A-cC");
+    }
+
+    #[test]
+    fn test_exchange_host_bad_answer_requests_new_invite() {
+        let mut app = App::new("host".into(), None, true);
+        app.screen = Screen::ExchangeHost;
+        app.invite_code = "O-OLD".into();
+        app.answer_code_input.set("A-BAD");
+
+        let outs = app.on_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(outs[0], Out::Core(Command::SubmitAnswer(_))));
+
+        let outs = app.on_core(Event::Error("bad answer code".into()));
+        assert!(app.invite_code.is_empty());
+        assert!(matches!(outs[0], Out::Core(Command::NewInvite)));
+    }
+
+    #[test]
+    fn test_role_changed_clears_stale_role_state() {
+        let mut app = App::new("user".into(), None, true);
+        app.screen = Screen::Dashboard;
+        app.role = Role::Guest;
+        app.latency = Some(LatencyInfo::default());
+
+        let _ = app.on_core(Event::RoleChanged(Role::Host));
+        assert_eq!(app.role, Role::Host);
+        assert!(app.latency.is_none());
+
+        app.peers.push(PeerInfo {
+            id: 1,
+            name: "alice".into(),
+            state: "connected".into(),
+            can_stream: false,
+            can_media: false,
+        });
+        let _ = app.on_core(Event::RoleChanged(Role::Guest));
+        assert_eq!(app.role, Role::Guest);
+        assert!(app.peers.is_empty());
+    }
+
+    #[test]
+    fn test_select_source_modal_resets_state_on_open() {
+        let mut app = App::new("guest".into(), None, true);
+        app.screen = Screen::Dashboard;
+        app.role = Role::Guest;
+        app.dashboard_focus = DashboardFocus::Peers;
+        app.source_modal_text.set("old.exe");
+        app.source_modal_selected_idx = 2;
+
+        let _ = app.on_key(KeyEvent::from(KeyCode::Char('s')));
+        assert!(matches!(
+            app.modal,
+            Modal::SelectSource {
+                for_guest_stream: true,
+                ..
+            }
+        ));
+        assert!(app.source_modal_text.is_empty());
+        assert_eq!(app.source_modal_selected_idx, 0);
+    }
+
+    #[test]
+    fn test_narrow_terminal_tab_skips_hidden_health_panel() {
+        let mut app = App::new("guest".into(), None, true);
+        app.screen = Screen::Dashboard;
+        app.terminal_width = 70;
+        app.dashboard_focus = DashboardFocus::Peers;
+
+        let _ = app.on_key(KeyEvent::from(KeyCode::Tab));
+        assert_eq!(app.dashboard_focus, DashboardFocus::Chat);
+
+        let _ = app.on_key(KeyEvent::from(KeyCode::Tab));
+        assert_eq!(app.dashboard_focus, DashboardFocus::Peers);
+    }
+
+    #[test]
+    fn test_chat_and_log_scroll_clamping() {
+        let mut app = App::new("guest".into(), None, true);
+        app.screen = Screen::Dashboard;
+        app.dashboard_focus = DashboardFocus::Chat;
+        for i in 0..3 {
+            let _ = app.on_core(Event::ChatMessage {
+                from: "alice".into(),
+                text: format!("msg {i}"),
+                own: false,
+            });
+            let _ = app.on_core(Event::Info(format!("log {i}")));
+        }
+
+        let _ = app.on_key(KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(app.chat_scroll, 2);
+
+        app.modal = Modal::ViewLogs;
+        let _ = app.on_key(KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(app.log_scroll, 2);
     }
 }
