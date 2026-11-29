@@ -9,7 +9,9 @@ mod ui;
 use app::App;
 use clap::Parser;
 use crossterm::cursor::Show;
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -35,9 +37,13 @@ struct Cli {
     #[arg(long)]
     name: Option<String>,
 
-    /// Public STUN server url for NAT traversal (default if omitted: Google STUN)
-    #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_STUN)]
+    /// Public STUN server url for NAT traversal (default: Google STUN)
+    #[arg(long)]
     stun: Option<String>,
+
+    /// Disable STUN and use pure P2P only (for completely offline LAN/VPN/IPv6)
+    #[arg(long, conflicts_with = "stun")]
+    no_stun: bool,
 
     /// Dump all TUI screens as text and exit (for headless CI and layout verification)
     #[arg(long)]
@@ -59,12 +65,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let name = cli.name.unwrap_or_else(default_name);
-    let app = App::new(name, cli.stun, cli.mock);
+    let stun_url = if cli.no_stun {
+        None
+    } else {
+        Some(cli.stun.unwrap_or_else(|| DEFAULT_STUN.into()))
+    };
+    let app = App::new(name, stun_url, cli.mock);
 
     // Setup terminal
     enable_raw_mode()?;
     let mut stdout = stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -74,6 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = disable_raw_mode();
         let _ = execute!(
             std::io::stdout(),
+            DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             Show
@@ -94,6 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = disable_raw_mode();
     let _ = execute!(
         terminal.backend_mut(),
+        DisableMouseCapture,
         DisableBracketedPaste,
         LeaveAlternateScreen,
         Show

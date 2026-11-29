@@ -26,7 +26,7 @@ where
         app.terminal_width = terminal.size().map(|s| s.width).unwrap_or(100);
 
         // 1. Draw current state
-        terminal.draw(|f| ui::draw(f, &app))?;
+        terminal.draw(|f| ui::draw(f, &mut app))?;
 
         // 2. Poll input with timeout
         let timeout = tick_rate
@@ -43,6 +43,10 @@ where
                             let outs = app.on_key(key);
                             handle_outs(&outs, &mut app, &core, &mut clipboard, &mut quit_deadline);
                         }
+                    }
+                    CrossEvent::Mouse(mouse) => {
+                        let outs = app.on_mouse(mouse);
+                        handle_outs(&outs, &mut app, &core, &mut clipboard, &mut quit_deadline);
                     }
                     CrossEvent::Paste(text) => {
                         let outs = app.on_paste(text);

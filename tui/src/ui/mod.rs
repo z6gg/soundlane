@@ -32,7 +32,7 @@ pub fn text_field_scroll_and_cursor(
     scroll_x as u16
 }
 
-pub fn draw(f: &mut Frame, app: &App) {
+pub fn draw(f: &mut Frame, app: &mut App) {
     match &app.screen {
         Screen::Welcome => welcome::render(f, app),
         Screen::HostSetup => host_setup::render(f, app),

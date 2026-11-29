@@ -1,18 +1,23 @@
 use crate::app::App;
-use crate::screens::DashboardFocus;
+use crate::screens::{ChatMessage, DashboardFocus};
 use crate::theme;
 use crate::ui::text_field_scroll_and_cursor;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Gauge, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Gauge, List, ListItem, Paragraph};
 use ratatui::Frame;
 use soundlane_core::Role;
 
-pub fn render(f: &mut Frame, app: &App) {
+pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
 
     // Check if terminal is too small
     if area.width < 50 || area.height < 14 {
+        app.layout.peers_area = Rect::default();
+        app.layout.peers_inner = Rect::default();
+        app.layout.chat_area = Rect::default();
+        app.layout.health_area = Rect::default();
         let msg = Paragraph::new(format!(
             "Terminal too small ({}x{}). Please resize to at least 60x16.",
             area.width, area.height
@@ -48,6 +53,9 @@ pub fn render(f: &mut Frame, app: &App) {
             ])
             .split(chunks[1]);
 
+        app.layout.peers_area = cols[0];
+        app.layout.chat_area = cols[1];
+        app.layout.health_area = cols[2];
         render_peers(f, app, cols[0]);
         render_chat(f, app, cols[1]);
         render_health_and_controls(f, app, cols[2]);
@@ -58,10 +66,17 @@ pub fn render(f: &mut Frame, app: &App) {
             .constraints([Constraint::Length(24), Constraint::Min(36)])
             .split(chunks[1]);
 
+        app.layout.peers_area = cols[0];
+        app.layout.chat_area = cols[1];
+        app.layout.health_area = Rect::default();
         render_peers(f, app, cols[0]);
         render_chat(f, app, cols[1]);
     } else {
         // Small: Chat only
+        app.layout.peers_area = Rect::default();
+        app.layout.peers_inner = Rect::default();
+        app.layout.chat_area = chunks[1];
+        app.layout.health_area = Rect::default();
         render_chat(f, app, chunks[1]);
     }
 
@@ -91,9 +106,11 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         Span::raw("")
     };
 
+    let compact = area.width < 80;
     let stream_info = if app.role == Role::Host {
         format!(
-            "Broadcasting: {}",
+            "{}{}",
+            if compact { "" } else { "Broadcasting: " },
             if app.hosting_app.is_empty() {
                 "none"
             } else {
@@ -102,7 +119,8 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         )
     } else {
         format!(
-            "Listening: {}",
+            "{}{}",
+            if compact { "" } else { "Listening: " },
             if app.hosting_app.is_empty() {
                 "none"
             } else {
@@ -122,26 +140,24 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
     let vol_text = format!("Vol: {}%", app.volume);
     let trim_text = format!("Trim: {}ms", app.trim_ms);
 
-    let header_line = Line::from(vec![
+    let mut spans = vec![
         role_span,
         mock_span,
-        Span::raw("  "),
+        Span::raw(" "),
         Span::styled(stream_info, theme::primary()),
-        Span::raw("  •  "),
-        Span::styled(delay_text, theme::text()),
-        Span::raw("  •  "),
-        Span::styled(vol_text, theme::secondary()),
-        if app.role == Role::Guest {
-            Span::raw("  •  ")
-        } else {
-            Span::raw("")
-        },
-        if app.role == Role::Guest {
-            Span::styled(trim_text, theme::text())
-        } else {
-            Span::raw("")
-        },
-    ]);
+    ];
+    if !compact {
+        spans.push(Span::raw("  •  "));
+        spans.push(Span::styled(delay_text, theme::text()));
+    }
+    spans.push(Span::raw("  •  "));
+    spans.push(Span::styled(vol_text, theme::secondary()));
+    if app.role == Role::Guest {
+        spans.push(Span::raw("  •  "));
+        spans.push(Span::styled(trim_text, theme::text()));
+    }
+
+    let header_line = Line::from(spans);
 
     f.render_widget(
         Paragraph::new(header_line).alignment(Alignment::Left),
@@ -149,7 +165,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn render_peers(f: &mut Frame, app: &App, area: Rect) {
+fn render_peers(f: &mut Frame, app: &mut App, area: Rect) {
     let is_focused = app.dashboard_focus == DashboardFocus::Peers;
     let block = Block::default()
         .title(if is_focused {
@@ -170,6 +186,7 @@ fn render_peers(f: &mut Frame, app: &App, area: Rect) {
         });
 
     let inner = block.inner(area);
+    app.layout.peers_inner = inner;
     f.render_widget(block, area);
 
     let mut items = Vec::new();
@@ -247,7 +264,74 @@ fn render_peers(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(List::new(items), inner);
 }
 
-fn render_chat(f: &mut Frame, app: &App, area: Rect) {
+pub fn wrap_chat_lines(msgs: &[ChatMessage], width: usize) -> Vec<Line<'static>> {
+    let w = width.max(1);
+    let mut lines = Vec::new();
+    for msg in msgs {
+        let segments: Vec<(String, Style)> = if msg.system {
+            vec![(format!("[{}] * {}", msg.timestamp, msg.text), theme::dim())]
+        } else if msg.own {
+            vec![
+                (format!("[{}] You: ", msg.timestamp), theme::chat_own()),
+                (msg.text.clone(), theme::text()),
+            ]
+        } else {
+            vec![
+                (format!("[{}] ", msg.timestamp), theme::dim()),
+                (format!("{}: ", msg.from), theme::chat_peer_name()),
+                (msg.text.clone(), theme::chat_peer()),
+            ]
+        };
+
+        let mut cur_spans: Vec<Span<'static>> = Vec::new();
+        let mut cur_buf = String::new();
+        let mut cur_style: Option<Style> = None;
+        let mut col = 0usize;
+
+        for (seg_text, style) in segments {
+            for ch in seg_text.chars() {
+                if ch == '\n' {
+                    if let Some(st) = cur_style.take() {
+                        if !cur_buf.is_empty() {
+                            cur_spans.push(Span::styled(std::mem::take(&mut cur_buf), st));
+                        }
+                    }
+                    lines.push(Line::from(std::mem::take(&mut cur_spans)));
+                    col = 0;
+                    continue;
+                }
+                if col >= w {
+                    if let Some(st) = cur_style.take() {
+                        if !cur_buf.is_empty() {
+                            cur_spans.push(Span::styled(std::mem::take(&mut cur_buf), st));
+                        }
+                    }
+                    lines.push(Line::from(std::mem::take(&mut cur_spans)));
+                    col = 0;
+                }
+                if cur_style != Some(style) {
+                    if let Some(prev_st) = cur_style {
+                        if !cur_buf.is_empty() {
+                            cur_spans.push(Span::styled(std::mem::take(&mut cur_buf), prev_st));
+                        }
+                    }
+                    cur_style = Some(style);
+                }
+                cur_buf.push(ch);
+                col += 1;
+            }
+        }
+        if let Some(st) = cur_style {
+            if !cur_buf.is_empty() {
+                cur_spans.push(Span::styled(cur_buf, st));
+            }
+        }
+        lines.push(Line::from(cur_spans));
+    }
+    lines
+}
+
+fn render_chat(f: &mut Frame, app: &mut App, area: Rect) {
     let is_focused = app.dashboard_focus == DashboardFocus::Chat;
     let block = Block::default()
         .title(if is_focused {
@@ -278,38 +362,27 @@ fn render_chat(f: &mut Frame, app: &App, area: Rect) {
         ])
         .split(inner);
 
-    // Messages history
+    // Messages history (line-aware wrapping & scrolling)
     let max_lines = chunks[0].height as usize;
-    let total_msgs = app.chat.len();
-    let scroll_offset = app.chat_scroll.min(total_msgs.saturating_sub(1));
+    let history_width = chunks[0].width.max(1) as usize;
 
-    let end_idx = total_msgs.saturating_sub(scroll_offset).min(total_msgs);
-    let start_idx = end_idx.saturating_sub(max_lines);
-
-    let mut msg_lines = Vec::new();
-    if app.chat.is_empty() {
-        msg_lines.push(Line::from(Span::styled(
+    let msg_lines = if app.chat.is_empty() {
+        app.layout.chat_max_scroll = 0;
+        vec![Line::from(Span::styled(
             "No chat messages yet. Type below to chat!",
             theme::dim(),
-        )));
+        ))]
     } else {
-        for msg in &app.chat[start_idx..end_idx] {
-            if msg.own {
-                msg_lines.push(Line::from(vec![
-                    Span::styled(format!("[{}] You: ", msg.timestamp), theme::chat_own()),
-                    Span::styled(&msg.text, theme::text()),
-                ]));
-            } else {
-                msg_lines.push(Line::from(vec![
-                    Span::styled(format!("[{}] ", msg.timestamp), theme::dim()),
-                    Span::styled(format!("{}: ", msg.from), theme::chat_peer_name()),
-                    Span::styled(&msg.text, theme::chat_peer()),
-                ]));
-            }
-        }
-    }
+        let wrapped = wrap_chat_lines(&app.chat, history_width);
+        let max_scroll = wrapped.len().saturating_sub(max_lines);
+        app.layout.chat_max_scroll = max_scroll;
+        let scroll_offset = app.chat_scroll.min(max_scroll);
+        let end_idx = wrapped.len().saturating_sub(scroll_offset);
+        let start_idx = end_idx.saturating_sub(max_lines);
+        wrapped[start_idx..end_idx].to_vec()
+    };
 
-    let history_p = Paragraph::new(msg_lines).wrap(Wrap { trim: false });
+    let history_p = Paragraph::new(msg_lines);
     f.render_widget(history_p, chunks[0]);
 
     // Input box
@@ -367,12 +440,21 @@ fn render_health_and_controls(f: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    let has_latency = app.latency.is_some();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3), // Volume Gauge
-            Constraint::Min(6),    // Health stats
-        ])
+        .constraints(if has_latency {
+            vec![
+                Constraint::Length(3), // Volume Gauge
+                Constraint::Length(3), // Buffer Gauge
+                Constraint::Min(5),    // Health stats
+            ]
+        } else {
+            vec![
+                Constraint::Length(3), // Volume Gauge
+                Constraint::Min(6),    // Health stats
+            ]
+        })
         .split(inner);
 
     // Volume Gauge
@@ -391,6 +473,20 @@ fn render_health_and_controls(f: &mut Frame, app: &App, area: Rect) {
     let mut stats = Vec::new();
 
     if let Some(lat) = &app.latency {
+        let target = lat.delay_ms.max(1) as f64;
+        let buf_ratio = (lat.buffered_ms / target).clamp(0.0, 1.0);
+        let buf_gauge = Gauge::default()
+            .block(
+                Block::default()
+                    .title(" Buffer ")
+                    .borders(Borders::ALL)
+                    .border_style(theme::border_normal()),
+            )
+            .gauge_style(theme::secondary())
+            .ratio(buf_ratio)
+            .label(format!("{:.0}/{}ms", lat.buffered_ms, lat.delay_ms));
+        f.render_widget(buf_gauge, chunks[1]);
+
         stats.push(Line::from(vec![
             Span::styled("App: ", theme::dim()),
             Span::styled(&lat.app, theme::text()),
@@ -414,21 +510,30 @@ fn render_health_and_controls(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(offset_str, theme::text()),
         ]));
 
-        stats.push(Line::from(vec![
-            Span::styled("Sync Error: ", theme::dim()),
-            Span::styled(
-                format!("{:+.1} ms", lat.sync_error_ms),
-                if lat.sync_error_ms.abs() < 2.0 {
-                    theme::success()
+        let sync_style = if lat.sync_error_ms.abs() < 2.0 {
+            theme::success()
+        } else if lat.sync_error_ms.abs() < 10.0 {
+            theme::warning()
+        } else {
+            theme::error()
+        };
+        let clamped = lat.sync_error_ms.clamp(-20.0, 20.0);
+        let marker = (((clamped + 20.0) / 40.0) * 12.0).round() as usize;
+        let bar: String = (0..=12)
+            .map(|i| {
+                if i == marker {
+                    '●'
+                } else if i == 6 {
+                    '│'
                 } else {
-                    theme::warning()
-                },
-            ),
-        ]));
-
+                    '─'
+                }
+            })
+            .collect();
         stats.push(Line::from(vec![
-            Span::styled("Buffer: ", theme::dim()),
-            Span::styled(format!("{:.0} ms", lat.buffered_ms), theme::text()),
+            Span::styled("Sync ", theme::dim()),
+            Span::styled(bar, sync_style),
+            Span::styled(format!(" {:+.1}ms", lat.sync_error_ms), sync_style),
         ]));
 
         stats.push(Line::from(vec![
@@ -447,6 +552,8 @@ fn render_health_and_controls(f: &mut Frame, app: &App, area: Rect) {
                 },
             ),
         ]));
+
+        f.render_widget(Paragraph::new(stats).alignment(Alignment::Left), chunks[2]);
     } else if app.role == Role::Host {
         stats.push(Line::from(vec![
             Span::styled("Status: ", theme::dim()),
@@ -471,14 +578,14 @@ fn render_health_and_controls(f: &mut Frame, app: &App, area: Rect) {
                 theme::text(),
             ),
         ]));
+        f.render_widget(Paragraph::new(stats).alignment(Alignment::Left), chunks[1]);
     } else {
         stats.push(Line::from(Span::styled(
             "Connecting sync buffer...",
             theme::dim(),
         )));
+        f.render_widget(Paragraph::new(stats).alignment(Alignment::Left), chunks[1]);
     }
-
-    f.render_widget(Paragraph::new(stats).alignment(Alignment::Left), chunks[1]);
 }
 
 fn render_toasts(f: &mut Frame, app: &App, area: Rect) {
@@ -500,10 +607,16 @@ fn render_toasts(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_key_hints(f: &mut Frame, app: &App, area: Rect) {
-    let hints = if app.role == Role::Host {
-        "Tab:Focus • /:Chat • i:Invite • Spc:Play • +/-:Vol • k:Kick • h:Handoff • ?:Help • q:Quit"
-    } else {
-        "Tab:Focus • /:Chat • Spc:Play • +/-:Vol • s/S:Stream • [/]:Trim • l:Logs • ?:Help • q:Quit"
+    let narrow = area.width < 88;
+    let hints = match (app.role == Role::Host, narrow) {
+        (true, true) => "Tab:Focus • /:Chat • i:Invite • +/-:Vol • ?:Help • q:Quit",
+        (false, true) => "Tab:Focus • /:Chat • s:Stream • [/]:Trim • ?:Help • q:Quit",
+        (true, false) => {
+            "Tab:Focus • /:Chat • i:Invite • Spc:Play • +/-:Vol • k:Kick • h:Handoff • ?:Help • q:Quit"
+        }
+        (false, false) => {
+            "Tab:Focus • /:Chat • Spc:Play • +/-:Vol • s/S:Stream • [/]:Trim • l:Logs • ?:Help • q:Quit"
+        }
     };
 
     let p = Paragraph::new(hints)

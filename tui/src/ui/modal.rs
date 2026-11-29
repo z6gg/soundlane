@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragr
 use ratatui::Frame;
 use soundlane_core::Role;
 
-pub fn render(f: &mut Frame, app: &App) {
+pub fn render(f: &mut Frame, app: &mut App) {
     match &app.modal {
         Modal::Help => render_help(f, app),
         Modal::ConfirmQuit => render_confirm_quit(f),
@@ -28,7 +28,7 @@ pub fn render(f: &mut Frame, app: &App) {
 }
 
 fn render_help(f: &mut Frame, app: &App) {
-    let area = centered_rect(68, 26, f.area());
+    let area = centered_rect(68, 27, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -47,6 +47,7 @@ fn render_help(f: &mut Frame, app: &App) {
         Line::from("  Space           : Toggle Play / Pause on host"),
         Line::from("  + / -           : Adjust volume up / down by 5%"),
         Line::from("  l               : View core logs & diagnostics"),
+        Line::from("  Mouse           : Click panel/peer, wheel to scroll chat/logs"),
         Line::from("  q / Ctrl+C      : Leave session (prompts confirmation)"),
         Line::from(""),
     ];
@@ -310,7 +311,7 @@ fn render_select_source(f: &mut Frame, app: &App, for_handoff: bool, _for_guest_
     f.render_widget(btns, chunks[3]);
 }
 
-fn render_view_logs(f: &mut Frame, app: &App) {
+fn render_view_logs(f: &mut Frame, app: &mut App) {
     let area = centered_rect(76, 22, f.area());
     f.render_widget(Clear, area);
 
@@ -325,7 +326,9 @@ fn render_view_logs(f: &mut Frame, app: &App) {
 
     let max_lines = inner.height as usize;
     let total = app.logs.len();
-    let scroll = app.log_scroll.min(total.saturating_sub(1));
+    let max_scroll = total.saturating_sub(max_lines);
+    app.layout.log_max_scroll = max_scroll;
+    let scroll = app.log_scroll.min(max_scroll);
 
     let end = total.saturating_sub(scroll).min(total);
     let start = end.saturating_sub(max_lines);

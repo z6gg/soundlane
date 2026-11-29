@@ -34,9 +34,9 @@ pub fn render_host_exchange(f: &mut Frame, app: &App) {
 
     let step1_hint = Paragraph::new(Line::from(vec![
         Span::styled("STEP 1: ", theme::secondary()),
-        Span::raw("Send this invite code to your friend (press "),
+        Span::raw("Invite code auto-copied — send to your friend ("),
         Span::styled("'c'", theme::bold()),
-        Span::raw(" to copy)"),
+        Span::raw(" to copy again)"),
     ]))
     .alignment(Alignment::Center);
     f.render_widget(step1_hint, chunks[0]);
@@ -57,15 +57,19 @@ pub fn render_host_exchange(f: &mut Frame, app: &App) {
         .block(invite_block);
     f.render_widget(invite_p, chunks[1]);
 
-    // STUN warning
-    if !app.stun {
-        let warning =
-            Paragraph::new("⚠ Pure P2P (LAN/VPN/IPv6). Friend on another network? Use STUN.")
-                .alignment(Alignment::Center)
-                .style(theme::warning());
+    // Connection / network status
+    if app.awaiting_answer_result {
+        let connecting = Paragraph::new("⏳ Answer submitted — connecting directly to peer...")
+            .alignment(Alignment::Center)
+            .style(theme::secondary());
+        f.render_widget(connecting, chunks[2]);
+    } else if !app.stun {
+        let warning = Paragraph::new("⚠ Pure P2P mode (--no-stun): works on LAN/VPN/IPv6 only.")
+            .alignment(Alignment::Center)
+            .style(theme::warning());
         f.render_widget(warning, chunks[2]);
     } else {
-        let ok = Paragraph::new("✓ Public STUN enabled for home NAT traversal.")
+        let ok = Paragraph::new("✓ Ready for LAN or internet connections.")
             .alignment(Alignment::Center)
             .style(theme::dim());
         f.render_widget(ok, chunks[2]);
@@ -146,7 +150,7 @@ pub fn render_guest_exchange(f: &mut Frame, app: &App) {
 
     let hint = Paragraph::new(Line::from(vec![
         Span::styled("ANSWER READY: ", theme::secondary()),
-        Span::raw("Copy this code and send it back to the room host."),
+        Span::raw("Auto-copied to clipboard — send it back to the room host."),
     ]))
     .alignment(Alignment::Center);
     f.render_widget(hint, chunks[0]);

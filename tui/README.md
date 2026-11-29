@@ -10,12 +10,13 @@ SoundLane TUI provides serverless peer-to-peer shared listening with real-time a
 
 - **P2P Audio Streaming**: Broadcast audio from any desktop application (e.g. Spotify, browser, media player) or audio input device.
 - **Clock Synchronized Playout**: Precision synchronized playout buffer with sub-millisecond drift compensation.
-- **Invite & Answer Exchange**: Effortless 2-step WebRTC handshake with integrated clipboard support (`Ctrl+V` and `c` keys).
+- **Invite & Answer Exchange**: Effortless 2-step WebRTC handshake with automatic STUN NAT traversal (works on both LAN and internet out of the box) and auto-copied invite/answer codes (`Ctrl+V` to paste, `c` to re-copy).
 - **Interactive Dashboard**:
   - Live **Peers** list with connection states and streaming / media control permission tags.
-  - Full-featured **Chat** panel with timestamps, scrollback, and clear visual distinction between your messages and peers.
-  - Real-time **Health & Sync** metrics: RTT, clock offset, signed sync-error balance gauge, buffer levels, resyncs, and frame counters.
+  - Full-featured **Chat** panel with local timestamps, line-aware wrapped scrollback, inline system notices (joins/leaves/handoffs), and clear visual distinction between your messages and peers.
+  - Real-time **Health & Sync** metrics: RTT, clock offset, signed sync-error balance bar, buffer fill gauge, resyncs, and frame counters.
   - Interactive **Volume** progress gauge.
+  - **Mouse Support**: click panels to focus, click peers to select, and scroll wheel through chat and logs.
 - **Host & Guest Controls**:
   - Host: create new invites (`i`), allow/deny streaming (`a`/`d`), allow/deny play/pause controls (`A`/`D`), kick peers (`k`), and seamlessly hand off the party (`h`).
   - Guest: stream application audio when permitted (`s`), fine-tune playout trim (`[` / `]`), toggle play/pause (`Space`).
@@ -45,10 +46,10 @@ Launch SoundLane TUI:
 ```bash
 soundlane-tui
 ```
-1. On the Welcome screen, ensure your display name is set and press **`H`** to configure hosting.
+1. On the Welcome screen, press **`e`** if you want to edit your display name (`Enter`/`Esc` to finish), then press **`H`** to configure hosting.
 2. Select an active application from the detected audio applications list using **Left/Right** arrows, or type a process name (e.g., `spotify.exe`) or PID.
 3. Configure bitrate (default: 128 kbps) and monitoring if desired, then press **Enter** or **F5** to open the room.
-4. Press **`c`** to copy the generated invite code to your clipboard and send it to your friend.
+4. Your invite code is auto-copied to your clipboard (`c` copies again anytime) — send it to your friend.
 5. When your friend sends back their answer code, paste it with **`Ctrl+V`** and press **Enter**.
 6. The session connects and opens the Dashboard!
 
@@ -56,8 +57,10 @@ soundlane-tui
 1. Press **`J`** on the Welcome screen.
 2. Paste the host's invite code with **`Ctrl+V`**.
 3. Adjust trim (if compensating for Bluetooth headphone delay) and press **Enter** or **F5**.
-4. Press **`c`** to copy the generated answer code and send it back to the host.
+4. Your answer code is auto-copied to your clipboard (`c` copies again anytime) — send it back to the host.
 5. Once the host submits your answer, you are connected and listening in real-time!
+
+*(Tip: STUN is enabled dynamically by default so LAN and internet connections both work automatically. Pass `--no-stun` for completely offline LANs, or `--stun <URL>` for a custom STUN server.)*
 
 ### 3. Demo / Mock Mode
 To test or explore the TUI without real audio or network dependencies:
@@ -75,10 +78,12 @@ soundlane-tui --dump-screens
 
 ## Keyboard Shortcuts
 
-### Global
-| Key | Action |
+### Global (when Chat input is not focused)
+| Key / Input | Action |
 | --- | --- |
-| `Tab` / `BackTab` | Cycle focus between Panels (Chat, Peers, Health) |
+| `Tab` / `BackTab` | Cycle focus between visible panels (Peers, Chat, Health) |
+| `/` | Focus Chat input |
+| `Mouse` | Click panel to focus, click peer to select, wheel to scroll |
 | `Space` | Toggle Play / Pause on host's media player |
 | `+` / `-` | Increase / decrease volume by 5% |
 | `l` | Open core diagnostic logs viewer |

@@ -35,7 +35,7 @@ pub fn render(f: &mut Frame, app: &App) {
     f.render_widget(title, chunks[0]);
 
     // Main Card
-    let card_area = centered_rect(64, 16, chunks[1]);
+    let card_area = centered_rect(64, 14, chunks[1]);
     let block = Block::default()
         .title(" Welcome ")
         .title_alignment(Alignment::Center)
@@ -51,7 +51,7 @@ pub fn render(f: &mut Frame, app: &App) {
         .constraints([
             Constraint::Length(1),
             Constraint::Length(3),
-            Constraint::Length(2),
+            Constraint::Length(1),
             Constraint::Length(5),
             Constraint::Min(1),
         ])
@@ -88,21 +88,6 @@ pub fn render(f: &mut Frame, app: &App) {
         .block(name_block);
     f.render_widget(name_p, rows[1]);
 
-    // STUN toggle line
-    let stun_text = Line::from(vec![
-        Span::raw("STUN Server: "),
-        if app.stun {
-            Span::styled("Enabled", theme::success())
-        } else {
-            Span::styled("Disabled (Pure LAN/IPv6)", theme::warning())
-        },
-        Span::styled("  [Press 's' to toggle]", theme::dim()),
-    ]);
-    f.render_widget(
-        Paragraph::new(stun_text).alignment(Alignment::Center),
-        rows[2],
-    );
-
     // Action buttons
     let actions = Paragraph::new(vec![
         Line::from(vec![
@@ -131,8 +116,6 @@ pub fn render(f: &mut Frame, app: &App) {
         Span::raw(" Host  •  "),
         Span::styled("J", theme::bold()),
         Span::raw(" Join  •  "),
-        Span::styled("s", theme::bold()),
-        Span::raw(" STUN  •  "),
         Span::styled("?", theme::bold()),
         Span::raw(" Help  •  "),
         Span::styled("Q", theme::bold()),

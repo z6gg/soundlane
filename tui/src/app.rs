@@ -1,6 +1,7 @@
 use crate::input::TextField;
 use crate::screens::*;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Position;
 use soundlane_core::{
     Command, Event, HostOptions, JoinOptions, LatencyInfo, NetOptions, PeerInfo, Permission, Role,
     Source,
@@ -51,7 +52,8 @@ pub struct App {
     pub should_quit: bool,
     pub welcome_editing_name: bool,
     pub terminal_width: u16,
-    awaiting_answer_result: bool,
+    pub layout: DashboardLayout,
+    pub awaiting_answer_result: bool,
     last_screen_before_starting: Screen,
 }
 
@@ -95,6 +97,7 @@ impl App {
             should_quit: false,
             welcome_editing_name: false,
             terminal_width: 100,
+            layout: DashboardLayout::default(),
             awaiting_answer_result: false,
             last_screen_before_starting: Screen::Welcome,
         };
@@ -107,6 +110,74 @@ impl App {
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
         }
+    }
+
+    fn push_system_chat(&mut self, text: impl Into<String>) {
+        self.chat.push(ChatMessage {
+            from: String::new(),
+            text: text.into(),
+            own: false,
+            system: true,
+            timestamp: local_hhmmss(),
+        });
+        if self.chat.len() > 500 {
+            self.chat.remove(0);
+        }
+    }
+
+    pub fn on_mouse(&mut self, mouse: MouseEvent) -> Vec<Out> {
+        let pos = Position::new(mouse.column, mouse.row);
+
+        if self.modal == Modal::ViewLogs {
+            let max_scroll = self
+                .layout
+                .log_max_scroll
+                .max(self.logs.len().saturating_sub(1));
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    self.log_scroll = self.log_scroll.saturating_add(3).min(max_scroll);
+                }
+                MouseEventKind::ScrollDown => {
+                    self.log_scroll = self.log_scroll.saturating_sub(3);
+                }
+                _ => {}
+            }
+            return Vec::new();
+        }
+
+        if self.modal != Modal::None || self.screen != Screen::Dashboard {
+            return Vec::new();
+        }
+
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.layout.peers_area.contains(pos) {
+                    self.dashboard_focus = DashboardFocus::Peers;
+                    if self.role == Role::Host && self.layout.peers_inner.contains(pos) {
+                        let row = (mouse.row - self.layout.peers_inner.y) as usize;
+                        if row < self.peers.len() {
+                            self.selected_peer_idx = row;
+                        }
+                    }
+                } else if self.layout.chat_area.contains(pos) {
+                    self.dashboard_focus = DashboardFocus::Chat;
+                } else if self.layout.health_area.contains(pos) {
+                    self.dashboard_focus = DashboardFocus::Health;
+                }
+            }
+            MouseEventKind::ScrollUp if self.layout.chat_area.contains(pos) => {
+                let max_scroll = self
+                    .layout
+                    .chat_max_scroll
+                    .max(self.chat.len().saturating_sub(1));
+                self.chat_scroll = self.chat_scroll.saturating_add(3).min(max_scroll);
+            }
+            MouseEventKind::ScrollDown if self.layout.chat_area.contains(pos) => {
+                self.chat_scroll = self.chat_scroll.saturating_sub(3);
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     pub fn on_tick(&mut self) -> Vec<Out> {
@@ -317,7 +388,10 @@ impl App {
                 }
             }
             Modal::ViewLogs => {
-                let max_scroll = self.logs.len().saturating_sub(1);
+                let max_scroll = self
+                    .layout
+                    .log_max_scroll
+                    .max(self.logs.len().saturating_sub(1));
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('l') | KeyCode::Char('L') => {
                         self.modal = Modal::None;
@@ -379,18 +453,6 @@ impl App {
             }
             KeyCode::Char('j') | KeyCode::Char('J') => {
                 self.screen = Screen::JoinSetup;
-                Vec::new()
-            }
-            KeyCode::Char('s') | KeyCode::Char('S') => {
-                self.stun = !self.stun;
-                self.toast(
-                    if self.stun {
-                        "STUN enabled (P2P NAT traversal)"
-                    } else {
-                        "STUN disabled (pure LAN / VPN / IPv6)"
-                    },
-                    ToastKind::Info,
-                );
                 Vec::new()
             }
             KeyCode::Char('q') | KeyCode::Char('Q') => vec![Out::Quit],
@@ -759,7 +821,10 @@ impl App {
                     }
                 }
                 KeyCode::PageUp => {
-                    let max_scroll = self.chat.len().saturating_sub(1);
+                    let max_scroll = self
+                        .layout
+                        .chat_max_scroll
+                        .max(self.chat.len().saturating_sub(1));
                     self.chat_scroll = self.chat_scroll.saturating_add(5).min(max_scroll);
                     Vec::new()
                 }
@@ -952,47 +1017,49 @@ impl App {
                 vec![Out::Core(Command::NewInvite)]
             }
             Event::InviteReady { code, stun } => {
-                self.invite_code = code;
+                self.invite_code = code.clone();
                 self.awaiting_answer_result = false;
                 self.connect_diagnosis = None;
                 self.screen = Screen::ExchangeHost;
                 if !stun && !self.stun {
                     self.toast(
-                        "Invite ready (pure P2P LAN/VPN/IPv6 mode)",
+                        "Invite auto-copied (pure P2P LAN/VPN/IPv6 mode)",
                         ToastKind::Warning,
                     );
                 } else {
-                    self.toast("Invite code generated", ToastKind::Success);
+                    self.toast("Invite code auto-copied to clipboard", ToastKind::Success);
                 }
-                Vec::new()
+                vec![Out::CopyToClipboard(code)]
             }
             Event::AnswerReady { code } => {
-                self.guest_answer_code = code;
+                self.guest_answer_code = code.clone();
                 self.screen = Screen::ExchangeGuest;
-                self.toast("Answer code ready - send to host", ToastKind::Success);
-                Vec::new()
+                self.toast("Answer code auto-copied — send to host", ToastKind::Success);
+                vec![Out::CopyToClipboard(code)]
             }
             Event::Connected { app } => {
                 self.hosting_app = app.clone();
                 self.role = Role::Guest;
                 self.screen = Screen::Dashboard;
                 self.toast(format!("Connected! Listening to {app}"), ToastKind::Success);
+                self.push_system_chat(format!("Connected to {app}"));
                 vec![Out::Core(Command::Status)]
             }
             Event::PeerJoined { id, name } => {
                 self.awaiting_answer_result = false;
                 self.connect_diagnosis = None;
-                self.toast(format!("[+] {name} joined (peer {id})"), ToastKind::Success);
+                let msg = format!("{name} joined (peer {id})");
+                self.toast(format!("[+] {msg}"), ToastKind::Success);
+                self.push_system_chat(msg);
                 if self.screen == Screen::ExchangeHost {
                     self.screen = Screen::Dashboard;
                 }
                 vec![Out::Core(Command::ListPeers)]
             }
             Event::PeerLeft { id, name, reason } => {
-                self.toast(
-                    format!("[-] {name} (peer {id}) left: {reason}"),
-                    ToastKind::Info,
-                );
+                let msg = format!("{name} (peer {id}) left: {reason}");
+                self.toast(format!("[-] {msg}"), ToastKind::Info);
+                self.push_system_chat(msg);
                 vec![Out::Core(Command::ListPeers)]
             }
             Event::Peers(list) => {
@@ -1007,7 +1074,8 @@ impl App {
                     from,
                     text,
                     own,
-                    timestamp: chrono_lite_time(),
+                    system: false,
+                    timestamp: local_hhmmss(),
                 };
                 self.chat.push(msg);
                 if self.chat.len() > 500 {
@@ -1056,6 +1124,7 @@ impl App {
                 Vec::new()
             }
             Event::HandoffStatus(s) => {
+                self.push_system_chat(s.clone());
                 self.toast(s, ToastKind::Info);
                 Vec::new()
             }
@@ -1067,13 +1136,12 @@ impl App {
                     self.peers.clear();
                     self.selected_peer_idx = 0;
                 }
-                self.toast(
-                    format!(
-                        "Role changed: you are now {}",
-                        if role == Role::Host { "Host" } else { "Guest" }
-                    ),
-                    ToastKind::Success,
+                let role_msg = format!(
+                    "Role changed: you are now {}",
+                    if role == Role::Host { "Host" } else { "Guest" }
                 );
+                self.push_system_chat(role_msg.clone());
+                self.toast(role_msg, ToastKind::Success);
                 vec![if role == Role::Host {
                     Out::Core(Command::ListPeers)
                 } else {
@@ -1143,7 +1211,73 @@ fn parse_source(s: &str) -> Source {
     }
 }
 
-fn chrono_lite_time() -> String {
+pub fn local_hhmmss() -> String {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Tm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+        }
+        extern "C" {
+            fn _time64(t: *mut i64) -> i64;
+            fn _localtime64_s(tm: *mut Tm, time: *const i64) -> i32;
+        }
+        unsafe {
+            let t = _time64(std::ptr::null_mut());
+            let mut tm: Tm = std::mem::zeroed();
+            if t >= 0
+                && _localtime64_s(&mut tm, &t) == 0
+                && (0..=23).contains(&tm.tm_hour)
+                && (0..=59).contains(&tm.tm_min)
+                && (0..=60).contains(&tm.tm_sec)
+            {
+                return format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Tm {
+            tm_sec: std::os::raw::c_int,
+            tm_min: std::os::raw::c_int,
+            tm_hour: std::os::raw::c_int,
+            tm_mday: std::os::raw::c_int,
+            tm_mon: std::os::raw::c_int,
+            tm_year: std::os::raw::c_int,
+            tm_wday: std::os::raw::c_int,
+            tm_yday: std::os::raw::c_int,
+            tm_isdst: std::os::raw::c_int,
+            tm_gmtoff: std::os::raw::c_long,
+            tm_zone: *const std::os::raw::c_char,
+        }
+        extern "C" {
+            fn time(t: *mut i64) -> i64;
+            fn localtime_r(time: *const i64, tm: *mut Tm) -> *mut Tm;
+        }
+        unsafe {
+            let t = time(std::ptr::null_mut());
+            let mut tm: Tm = std::mem::zeroed();
+            if t >= 0
+                && !localtime_r(&t, &mut tm).is_null()
+                && (0..=23).contains(&tm.tm_hour)
+                && (0..=59).contains(&tm.tm_min)
+                && (0..=60).contains(&tm.tm_sec)
+            {
+                return format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+            }
+        }
+    }
+
     use std::time::SystemTime;
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1414,5 +1548,133 @@ mod tests {
         app.modal = Modal::ViewLogs;
         let _ = app.on_key(KeyEvent::from(KeyCode::PageUp));
         assert_eq!(app.log_scroll, 2);
+    }
+
+    #[test]
+    fn test_local_hhmmss_format() {
+        let ts = local_hhmmss();
+        assert_eq!(ts.len(), 8);
+        assert_eq!(&ts[2..3], ":");
+        assert_eq!(&ts[5..6], ":");
+        let h: u32 = ts[0..2].parse().unwrap();
+        let m: u32 = ts[3..5].parse().unwrap();
+        let s: u32 = ts[6..8].parse().unwrap();
+        assert!(h <= 23 && m <= 59 && s <= 60);
+    }
+
+    #[test]
+    fn test_auto_copy_on_invite_and_answer_ready() {
+        let mut host = App::new(
+            "host".into(),
+            Some(soundlane_core::DEFAULT_STUN.into()),
+            true,
+        );
+        let outs = host.on_core(Event::InviteReady {
+            code: "O-AUTO-INV".into(),
+            stun: true,
+        });
+        assert!(matches!(&outs[0], Out::CopyToClipboard(c) if c == "O-AUTO-INV"));
+
+        let mut guest = App::new(
+            "guest".into(),
+            Some(soundlane_core::DEFAULT_STUN.into()),
+            true,
+        );
+        let outs = guest.on_core(Event::AnswerReady {
+            code: "A-AUTO-ANS".into(),
+        });
+        assert!(matches!(&outs[0], Out::CopyToClipboard(c) if c == "A-AUTO-ANS"));
+    }
+
+    #[test]
+    fn test_inline_system_notices_in_chat() {
+        let mut app = App::new("host".into(), None, true);
+        let _ = app.on_core(Event::PeerJoined {
+            id: 1,
+            name: "alice".into(),
+        });
+        let _ = app.on_core(Event::HandoffStatus("asking alice...".into()));
+        let _ = app.on_core(Event::PeerLeft {
+            id: 1,
+            name: "alice".into(),
+            reason: "bye".into(),
+        });
+        let _ = app.on_core(Event::RoleChanged(Role::Guest));
+
+        assert_eq!(app.chat.len(), 4);
+        assert!(app.chat.iter().all(|m| m.system));
+        assert!(app.chat[0].text.contains("alice joined"));
+        assert!(app.chat[2].text.contains("alice (peer 1) left"));
+        assert!(app.chat[3].text.contains("Guest"));
+    }
+
+    #[test]
+    fn test_mouse_focus_peer_select_and_scroll() {
+        use ratatui::layout::Rect;
+        let mut app = App::new("host".into(), None, true);
+        app.screen = Screen::Dashboard;
+        app.role = Role::Host;
+        app.peers = vec![
+            PeerInfo {
+                id: 1,
+                name: "alice".into(),
+                state: "connected".into(),
+                can_stream: false,
+                can_media: false,
+            },
+            PeerInfo {
+                id: 2,
+                name: "bob".into(),
+                state: "connected".into(),
+                can_stream: false,
+                can_media: false,
+            },
+        ];
+        app.layout = DashboardLayout {
+            peers_area: Rect::new(0, 3, 26, 20),
+            peers_inner: Rect::new(1, 4, 24, 18),
+            chat_area: Rect::new(26, 3, 46, 20),
+            health_area: Rect::new(72, 3, 28, 20),
+            chat_max_scroll: 10,
+            log_max_scroll: 5,
+        };
+
+        let _ = app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 30,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.dashboard_focus, DashboardFocus::Chat);
+
+        let _ = app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 5, // peers_inner.y (4) + 1 -> index 1 ("bob")
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.dashboard_focus, DashboardFocus::Peers);
+        assert_eq!(app.selected_peer_idx, 1);
+
+        let _ = app.on_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 30,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.chat_scroll, 3);
+    }
+
+    #[test]
+    fn test_wrap_chat_lines_splits_long_messages() {
+        let msgs = vec![ChatMessage {
+            from: "alice".into(),
+            text: "hello world this is a long message".into(),
+            own: false,
+            system: false,
+            timestamp: "12:00:00".into(),
+        }];
+        let wrapped = crate::ui::dashboard::wrap_chat_lines(&msgs, 15);
+        assert!(wrapped.len() >= 3);
     }
 }

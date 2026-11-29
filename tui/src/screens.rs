@@ -1,4 +1,5 @@
 use crate::input::TextField;
+use ratatui::layout::Rect;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -143,7 +144,18 @@ pub struct ChatMessage {
     pub from: String,
     pub text: String,
     pub own: bool,
+    pub system: bool,
     pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DashboardLayout {
+    pub peers_area: Rect,
+    pub peers_inner: Rect,
+    pub chat_area: Rect,
+    pub health_area: Rect,
+    pub chat_max_scroll: usize,
+    pub log_max_scroll: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

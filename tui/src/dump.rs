@@ -7,12 +7,12 @@ use soundlane_core::{LatencyInfo, PeerInfo, Role};
 
 pub fn dump_all_screens() {
     println!("=== Welcome ===");
-    let app = App::new(
+    let mut app = App::new(
         "test_user".into(),
         Some(soundlane_core::DEFAULT_STUN.into()),
         false,
     );
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== HostSetup ===");
     let mut app = App::new("alice".into(), None, false);
@@ -22,7 +22,7 @@ pub fn dump_all_screens() {
         "firefox.exe".into(),
         "discord.exe".into(),
     ];
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== JoinSetup ===");
     let mut app = App::new("bob".into(), None, false);
@@ -30,27 +30,31 @@ pub fn dump_all_screens() {
     app.join_setup
         .invite_code
         .set("O-TEST-INVITE-CODE-ABCXYZ1234567890");
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Starting ===");
     let mut app = App::new("carol".into(), None, false);
     app.screen = Screen::Starting {
         message: "Establishing peer connection...".into(),
     };
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== ExchangeHost ===");
-    let mut app = App::new("host".into(), None, false);
+    let mut app = App::new(
+        "host".into(),
+        Some(soundlane_core::DEFAULT_STUN.into()),
+        false,
+    );
     app.screen = Screen::ExchangeHost;
     app.invite_code = "O-LONGSOUNDLANEINVITECODE-ABCDEF1234567890-XYZ-SPECIAL-STREAM-CODE-000111222333444555666777888999".into();
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== ExchangeGuest ===");
     let mut app = App::new("guest".into(), None, false);
     app.screen = Screen::ExchangeGuest;
     app.guest_answer_code =
         "A-LONGANSWERCODE-FOOBAR9876543210-ANSWER-CHANNEL-ESTABLISHED-123456789".into();
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Dashboard (Host) ===");
     let mut app = App::new("host".into(), None, false);
@@ -75,19 +79,28 @@ pub fn dump_all_screens() {
         },
     ];
     app.chat.push(crate::screens::ChatMessage {
+        from: String::new(),
+        text: "alice joined (peer 1)".into(),
+        own: false,
+        system: true,
+        timestamp: "12:00:00".into(),
+    });
+    app.chat.push(crate::screens::ChatMessage {
         from: "alice".into(),
         text: "Hey, sound quality is great!".into(),
         own: false,
+        system: false,
         timestamp: "12:00:01".into(),
     });
     app.chat.push(crate::screens::ChatMessage {
         from: "host".into(),
         text: "Glad to hear! Enjoy the tunes.".into(),
         own: true,
+        system: false,
         timestamp: "12:00:15".into(),
     });
     app.toast("alice joined the session", ToastKind::Success);
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Dashboard (Guest) ===");
     let mut app = App::new("guest".into(), None, false);
@@ -107,17 +120,17 @@ pub fn dump_all_screens() {
         gaps: 0,
         frames: 14500,
     });
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Dashboard (Narrow 70x20) ===");
-    render_and_print(&app, 70, 20);
+    render_and_print(&mut app, 70, 20);
 
     println!("\n=== Modal (Help) ===");
     let mut app = App::new("guest".into(), None, false);
     app.screen = Screen::Dashboard;
     app.role = Role::Guest;
     app.modal = Modal::Help;
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Modal (SelectSource) ===");
     let mut app = App::new("guest".into(), None, false);
@@ -127,7 +140,7 @@ pub fn dump_all_screens() {
         for_handoff: false,
         for_guest_stream: true,
     };
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Modal (ConfirmKick) ===");
     let mut app = App::new("host".into(), None, false);
@@ -136,7 +149,7 @@ pub fn dump_all_screens() {
         peer_id: 2,
         peer_name: "bob".into(),
     };
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Modal (HandoffRequested) ===");
     let mut app = App::new("guest".into(), None, false);
@@ -144,17 +157,17 @@ pub fn dump_all_screens() {
     app.modal = Modal::HandoffRequested {
         from: "alice".into(),
     };
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 
     println!("\n=== Ended ===");
     let mut app = App::new("guest".into(), None, false);
     app.screen = Screen::Ended {
         reason: "bye".into(),
     };
-    render_and_print(&app, 100, 30);
+    render_and_print(&mut app, 100, 30);
 }
 
-fn render_and_print(app: &App, width: u16, height: u16) {
+fn render_and_print(app: &mut App, width: u16, height: u16) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     terminal
