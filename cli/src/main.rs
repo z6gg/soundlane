@@ -86,9 +86,9 @@ fn prompt(s: &str) {
     let _ = std::io::stdout().flush();
 }
 
-const HOST_HELP: &str = "commands: /invite | /peers | /handoff <id> | /allow <id> <stream|media> | /deny <id> <stream|media> | /vol <0-100> | /kick <id> | /playpause | /help | /quit  (or just type to chat)";
+const HOST_HELP: &str = "commands: /invite | /peers | /handoff <id> | /allow <id> <stream|media> | /deny <id> <stream|media> | /vol <0-100> | /kick <id> | /playpause | /prev | /next | /help | /quit  (or just type to chat)";
 const GUEST_HELP: &str =
-    "commands: /status | /stream | /stream stop | /playpause | /trim <ms> | /vol <0-100> | /quit  (or just type to chat)";
+    "commands: /status | /stream | /stream stop | /playpause | /prev | /next | /trim <ms> | /vol <0-100> | /quit  (or just type to chat)";
 
 enum In {
     Line(Option<String>),
@@ -267,6 +267,8 @@ impl Ui {
                 _ => say("usage: /chat <message>"),
             },
             ("playpause", _) => self.core.send(Command::PlayPause),
+            ("next", _) => self.core.send(Command::NextTrack),
+            ("prev" | "previous", _) => self.core.send(Command::PrevTrack),
             ("vol", _) => {
                 if let Some(v) = num(0) {
                     self.core.send(Command::SetVolume(v.min(100) as u8));
@@ -310,9 +312,9 @@ impl Ui {
                 }
             }
             _ => say(if host {
-                "/invite | /peers | /handoff <id> | /allow <id> <stream|media> | /deny <id> <stream|media> | /vol <0-100> | /kick <id> | /playpause | /quit  (or just type to chat)"
+                "/invite | /peers | /handoff <id> | /allow <id> <stream|media> | /deny <id> <stream|media> | /vol <0-100> | /kick <id> | /playpause | /prev | /next | /quit  (or just type to chat)"
             } else {
-                "/status | /stream | /stream stop | /playpause | /trim <ms> | /vol <0-100> | /quit  (or just type to chat)"
+                "/status | /stream | /stream stop | /playpause | /prev | /next | /trim <ms> | /vol <0-100> | /quit  (or just type to chat)"
             }),
         }
         true

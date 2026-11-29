@@ -548,14 +548,9 @@ impl Guest {
                 self.ev.emit(Event::Info(format!("trim = {ms} ms (positive = later)")));
             }
             Command::Status => self.ev.emit(Event::Latency(self.latency())),
-            Command::PlayPause => {
-                if !self.perm.lock().1 {
-                    self.ev.error("the host has not given you permission to control play/pause".into());
-                } else if let Some(c) = self.ctl.lock().clone() {
-                    send_text(&c, simple("media")).await;
-                    self.ev.emit(Event::Info("asked the host to toggle play/pause ...".into()));
-                }
-            }
+            Command::PlayPause => self.request_media("media", "play/pause").await,
+            Command::NextTrack => self.request_media("media_next", "next track").await,
+            Command::PrevTrack => self.request_media("media_prev", "previous track").await,
             Command::StopStream => {
                 self.stop_stream();
                 self.ev.emit(Event::Info("stopped streaming".into()));
@@ -567,6 +562,15 @@ impl Guest {
             }
             Command::DeclineHandoff => self.decline_handoff().await,
             other => self.ev.error(format!("not available while listening: {other:?}")),
+        }
+    }
+
+    async fn request_media(&self, msg_type: &str, label: &str) {
+        if !self.perm.lock().1 {
+            self.ev.error("the host has not given you permission to control media".into());
+        } else if let Some(c) = self.ctl.lock().clone() {
+            send_text(&c, simple(msg_type)).await;
+            self.ev.emit(Event::Info(format!("asked the host for {label} ...")));
         }
     }
 

@@ -139,6 +139,10 @@ pub enum Command {
     SetVolume(u8),
     /// Toggle play/pause on the host's player (host: locally; guest: needs permission).
     PlayPause,
+    /// Skip to the next track on the host's player (host: locally; guest: needs permission).
+    NextTrack,
+    /// Skip to the previous track on the host's player (host: locally; guest: needs permission).
+    PrevTrack,
     /// Emit [`Event::Latency`] now.
     Status,
     /// List apps that currently play audio ([`Event::Apps`]).

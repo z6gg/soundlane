@@ -105,6 +105,8 @@ fn run(rx: mpsc::Receiver<Command>, ev: Emitter) {
                 Command::Status => ev.emit(Event::Latency(fake_latency(ticks))),
                 Command::ListApps => ev.emit(Event::Apps(vec!["spotify.exe".into(), "firefox".into()])),
                 Command::PlayPause => ev.emit(Event::MediaResult { ok: true, message: "toggled (mock)".into() }),
+                Command::NextTrack => ev.emit(Event::MediaResult { ok: true, message: "next track (mock)".into() }),
+                Command::PrevTrack => ev.emit(Event::MediaResult { ok: true, message: "previous track (mock)".into() }),
                 _ => {}
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {}

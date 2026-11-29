@@ -87,6 +87,8 @@ fn host_and_guest_chat_audio_permissions() {
     chat_from(&guest, "hosty", "hello guest");
 
     // permissions
+    guest.send(Command::NextTrack);
+    wait_for(&guest, 5, |e| matches!(e, Event::Error(m) if m.contains("permission")).then_some(()));
     host.send(Command::Allow { peer: id, permission: Permission::Media });
     wait_for(&guest, 10, |e| match e {
         Event::PermissionChanged { media: true, stream: false } => Some(()),

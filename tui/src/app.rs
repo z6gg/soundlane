@@ -853,6 +853,8 @@ impl App {
                     Vec::new()
                 }
                 KeyCode::Char(' ') => vec![Out::Core(Command::PlayPause)],
+                KeyCode::Char('p') | KeyCode::Char('<') => vec![Out::Core(Command::PrevTrack)],
+                KeyCode::Char('n') | KeyCode::Char('>') => vec![Out::Core(Command::NextTrack)],
                 KeyCode::Char('+') | KeyCode::Char('=') => {
                     self.volume = self.volume.saturating_add(5).min(100);
                     vec![Out::Core(Command::SetVolume(self.volume))]
@@ -1676,5 +1678,34 @@ mod tests {
         }];
         let wrapped = crate::ui::dashboard::wrap_chat_lines(&msgs, 15);
         assert!(wrapped.len() >= 3);
+    }
+
+    #[test]
+    fn test_dashboard_media_track_keys() {
+        let mut app = App::new("guest".into(), None, true);
+        app.screen = Screen::Dashboard;
+        app.dashboard_focus = DashboardFocus::Peers;
+
+        assert!(matches!(
+            app.on_key(KeyEvent::from(KeyCode::Char('p')))[0],
+            Out::Core(Command::PrevTrack)
+        ));
+        assert!(matches!(
+            app.on_key(KeyEvent::from(KeyCode::Char('<')))[0],
+            Out::Core(Command::PrevTrack)
+        ));
+        assert!(matches!(
+            app.on_key(KeyEvent::from(KeyCode::Char('n')))[0],
+            Out::Core(Command::NextTrack)
+        ));
+        assert!(matches!(
+            app.on_key(KeyEvent::from(KeyCode::Char('>')))[0],
+            Out::Core(Command::NextTrack)
+        ));
+
+        app.dashboard_focus = DashboardFocus::Chat;
+        assert!(app.on_key(KeyEvent::from(KeyCode::Char('p'))).is_empty());
+        assert!(app.on_key(KeyEvent::from(KeyCode::Char('n'))).is_empty());
+        assert_eq!(app.chat_input.value(), "pn");
     }
 }

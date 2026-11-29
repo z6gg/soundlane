@@ -28,7 +28,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 }
 
 fn render_help(f: &mut Frame, app: &App) {
-    let area = centered_rect(68, 27, f.area());
+    let area = centered_rect(68, 28, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -45,6 +45,7 @@ fn render_help(f: &mut Frame, app: &App) {
         Line::from(Span::styled("--- Global Controls ---", theme::header())),
         Line::from("  Tab / BackTab   : Cycle focus between Chat, Peers, and Health"),
         Line::from("  Space           : Toggle Play / Pause on host"),
+        Line::from("  p / n (< / >)   : Previous / Next track on host"),
         Line::from("  + / -           : Adjust volume up / down by 5%"),
         Line::from("  l               : View core logs & diagnostics"),
         Line::from("  Mouse           : Click panel/peer, wheel to scroll chat/logs"),

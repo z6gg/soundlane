@@ -85,6 +85,7 @@ soundlane-tui --dump-screens
 | `/` | Focus Chat input |
 | `Mouse` | Click panel to focus, click peer to select, wheel to scroll |
 | `Space` | Toggle Play / Pause on host's media player |
+| `p` / `n` (`<` / `>`) | Skip to previous / next track on host's media player |
 | `+` / `-` | Increase / decrease volume by 5% |
 | `l` | Open core diagnostic logs viewer |
 | `?` | Open Help cheat sheet |

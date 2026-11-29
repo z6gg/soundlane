@@ -7,7 +7,7 @@ use crate::audio::{start_output, OpusDec, OpusEnc, StreamHandle};
 use crate::capture::{Capture, FRAME_SAMPLES};
 use crate::code::{diagnose, pack_code, unpack_code};
 use crate::guest::Guest;
-use crate::media::media_playpause;
+use crate::media::{media_control, MediaAction};
 use crate::protocol::*;
 use crate::rtc::*;
 use crate::sync::{now, SyncPlayer, FRAME_DUR, PLAYOUT_DELAY};
@@ -324,22 +324,9 @@ impl Host {
                     }
                 }
             }
-            "media" => {
-                if !peer.perm.lock().1 {
-                    send_text(&peer.ctl, media_result(false, "you do not have permission")).await;
-                } else {
-                    let me = self.clone();
-                    let p = peer.clone();
-                    tokio::spawn(async move {
-                        let hint = cfg!(target_os = "linux").then(|| me.cap.label());
-                        let (ok, msg) = tokio::task::spawn_blocking(move || media_playpause(hint.as_deref()))
-                            .await
-                            .unwrap_or((false, "media control failed".into()));
-                        me.ev.emit(Event::Info(format!("[media] {}: {msg}", p.name())));
-                        send_text(&p.ctl, media_result(ok, &msg)).await;
-                    });
-                }
-            }
+            "media" => self.handle_peer_media(peer, MediaAction::PlayPause).await,
+            "media_next" => self.handle_peer_media(peer, MediaAction::Next).await,
+            "media_prev" => self.handle_peer_media(peer, MediaAction::Prev).await,
             "relay" => self.on_relay(peer, &o).await,
             _ => {}
         }
@@ -511,13 +498,9 @@ impl Host {
             }
             Command::Allow { peer, permission } => self.set_perm(peer, permission, true).await,
             Command::Deny { peer, permission } => self.set_perm(peer, permission, false).await,
-            Command::PlayPause => {
-                let hint = cfg!(target_os = "linux").then(|| self.cap.label());
-                let (_, msg) = tokio::task::spawn_blocking(move || media_playpause(hint.as_deref()))
-                    .await
-                    .unwrap_or((false, "media control failed".into()));
-                self.ev.emit(Event::Info(format!("[media] {msg}")));
-            }
+            Command::PlayPause => self.handle_local_media(MediaAction::PlayPause).await,
+            Command::NextTrack => self.handle_local_media(MediaAction::Next).await,
+            Command::PrevTrack => self.handle_local_media(MediaAction::Prev).await,
             Command::SendChat(text) => {
                 let t = clean_chat(&text);
                 if t.is_empty() {
@@ -559,6 +542,31 @@ impl Host {
             if on { "now " } else { "no longer " },
             perm
         )));
+    }
+
+    async fn handle_local_media(&self, action: MediaAction) {
+        let hint = cfg!(target_os = "linux").then(|| self.cap.label());
+        let (_, msg) = tokio::task::spawn_blocking(move || media_control(action, hint.as_deref()))
+            .await
+            .unwrap_or((false, "media control failed".into()));
+        self.ev.emit(Event::Info(format!("[media] {msg}")));
+    }
+
+    async fn handle_peer_media(self: &Arc<Self>, peer: &Arc<Peer>, action: MediaAction) {
+        if !peer.perm.lock().1 {
+            send_text(&peer.ctl, media_result(false, "you do not have permission")).await;
+        } else {
+            let me = self.clone();
+            let p = peer.clone();
+            tokio::spawn(async move {
+                let hint = cfg!(target_os = "linux").then(|| me.cap.label());
+                let (ok, msg) = tokio::task::spawn_blocking(move || media_control(action, hint.as_deref()))
+                    .await
+                    .unwrap_or((false, "media control failed".into()));
+                me.ev.emit(Event::Info(format!("[media] {}: {msg}", p.name())));
+                send_text(&p.ctl, media_result(ok, &msg)).await;
+            });
+        }
     }
 
     async fn new_invite(self: &Arc<Self>) {
