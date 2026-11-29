@@ -531,7 +531,14 @@ impl Guest {
                 }
                 let c = self.ctl.lock().clone();
                 match c {
-                    Some(c) if is_open(&Some(c.clone())) => send_text(&c, chat_to_host(&t)).await,
+                    Some(c) if is_open(&Some(c.clone())) => {
+                        send_text(&c, chat_to_host(&t)).await;
+                        self.ev.emit(Event::ChatMessage {
+                            from: self.opts.name.clone(),
+                            text: t,
+                            own: true,
+                        });
+                    }
                     _ => self.ev.error("not connected".into()),
                 }
             }

@@ -76,6 +76,12 @@ fn host_and_guest_chat_audio_permissions() {
 
     // chat both ways
     guest.send(Command::SendChat("hello host".into()));
+    wait_for(&guest, 10, |e| match e {
+        Event::ChatMessage { from, text, own: true } if from == "gus" && text == "hello host" => {
+            Some(())
+        }
+        _ => None,
+    });
     chat_from(&host, "gus", "hello host");
     host.send(Command::SendChat("hello guest".into()));
     chat_from(&guest, "hosty", "hello guest");
