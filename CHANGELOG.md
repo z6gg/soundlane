@@ -17,7 +17,6 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
   - Added `NetOptions.signal`, `Command::SetRoomLocked(bool)`, `Command::RegenerateRoomCode`, and `Event::RoomCode { code, locked }` to `core/src/api.rs`.
   - Auto-detected manual `O-...` invites vs. short room codes in `Command::Join`, preserving offline/serverless manual handshakes.
   - Added local end-to-end tests in `core/src/e2e.rs` and mock support in `core/src/mock.rs` for the short room code flow.
-  - Added design spec in `docs/superpowers/specs/2026-12-17-ntfy-signalling-design.md`.
 - **Core — Audio Level Events:**
   - Added `Event::AudioLevel(f32)` (`0.0..=1.0`) to `core/src/api.rs` for real-time frontend audio visualizers.
 - **Core — Now Playing Metadata & Improved Per-App Detection (`core/src/media.rs`, `core/src/capture.rs`):**
