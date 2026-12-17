@@ -3,16 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/z6gg/soundlane/actions/workflows/build.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/z6gg/soundlane/build.yml?branch=main&style=for-the-badge&label=CI&color=CCFF00&labelColor=141416" alt="CI Status" />
-  </a>
-  <a href="https://github.com/z6gg/soundlane/releases">
-    <img src="https://img.shields.io/github/v/release/z6gg/soundlane?include_prereleases&style=for-the-badge&color=25252A&labelColor=141416" alt="Latest Release" />
-  </a>
+  <a href="https://github.com/z6gg/soundlane/releases"><img src="https://img.shields.io/badge/Release-v0.1.0-CCFF00?style=for-the-badge&labelColor=141416" alt="Release v0.1.0" /></a>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-25252A?style=for-the-badge&labelColor=141416" alt="Platforms: Windows and Linux" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-25252A?style=for-the-badge&labelColor=141416" alt="All Rights Reserved License" />
-  </a>
+  <img src="https://img.shields.io/badge/Rust-Slint%20%2B%20WebRTC-25252A?style=for-the-badge&labelColor=141416" alt="Built with Rust, Slint, and WebRTC" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-25252A?style=for-the-badge&labelColor=141416" alt="All Rights Reserved License" /></a>
 </p>
 
 <p align="center">
