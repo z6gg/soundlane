@@ -35,6 +35,7 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 - **CI/CD (`.github/workflows/build.yml`):**
   - Added Windows format, clippy, and release build steps for `soundlane-gui` (`soundlane-gui-windows-x64.exe`).
   - Added a `build-linux` job on `ubuntu-latest` to test, lint, and build `soundlane-gui-linux-x64`, publishing Windows and Linux artifacts to releases.
+  - Optimized CI with `paths-ignore` for docs/assets, `concurrency` cancellation, `CARGO_INCREMENTAL: 0`, `cache-on-failure: true`, fail-fast `rustfmt`, combined parallel Windows release builds, PR release-build skipping, and scoped `SOUNDLANE_VERSION` stamping.
 
 ### Changed
 - **Repo Docs, Lints & Build Profile:**
