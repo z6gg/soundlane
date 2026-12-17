@@ -71,11 +71,6 @@ pub fn media_control(action: MediaAction, hint: Option<&str>) -> (bool, String) 
     }
 }
 
-/// Returns `(ok, message)`. `hint` = player name to try first (Linux / playerctl).
-pub fn media_playpause(hint: Option<&str>) -> (bool, String) {
-    media_control(MediaAction::PlayPause, hint)
-}
-
 /// Resize & center-crop arbitrary cover art bytes into a small crisp 96x96 JPEG thumbnail
 /// suitable for both local UI display and single-packet WebRTC control relay.
 pub fn normalize_art(raw: &[u8]) -> Option<Vec<u8>> {

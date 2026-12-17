@@ -27,16 +27,12 @@ SoundLane GUI is a compact vertical listening-room companion (`420×660`) built 
 # Release binary
 cargo build --release -p soundlane-gui
 
-# Run against mock core (no network or audio hardware needed)
-cargo run -p soundlane-gui -- --mock
-
-# Run normally
+# Run in dev mode
 cargo run -p soundlane-gui
 ```
 
 ## CLI Flags
 
-- `--mock` — Use `soundlane_core::mock::spawn()` for offline UI testing and demos.
 - `--name <NAME>` — Override saved/default display name for this launch.
 - `--stun <URL>` — Use a custom STUN server URL (defaults to Google STUN).
 - `--no-stun` — Disable STUN for pure LAN / VPN / IPv6 connections.
@@ -47,7 +43,7 @@ cargo run -p soundlane-gui
 
 ## Local Settings
 
-Display name, volume, and guest playout trim are stored locally as JSON:
+Display name and volume are stored locally as JSON:
 
 - **Windows**: `%APPDATA%\soundlane\gui.json`
 - **Linux**: `$XDG_CONFIG_HOME/soundlane/gui.json` (fallback `~/.config/soundlane/gui.json`)

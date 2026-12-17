@@ -34,7 +34,6 @@ export component MainWindow inherits Window {
 
     // 0=Welcome, 1=HostSetup, 2=JoinSetup, 3=Starting, 4=ExchangeHost, 5=ExchangeGuest, 6=Dashboard, 7=Ended
     in property <int> screen-id: 0;
-    in property <bool> mock-mode: false;
     in property <bool> is-linux: false;
     in property <string> app-version: "";
     in property <int> update-state: 0;
@@ -58,7 +57,6 @@ export component MainWindow inherits Window {
 
     // Join setup
     in-out property <string> join-invite-code;
-    in property <int> join-trim-ms: 0;
     in property <string> join-error;
 
     // Exchange & Add Invite modal
@@ -92,6 +90,7 @@ export component MainWindow inherits Window {
         0.7, 0.8, 0.6, 0.5, 0.6, 0.5, 0.4, 0.5, 0.3, 0.2
     ];
     in property <float> live-wave-bar: 0.08;
+    in property <float> marquee-time: 0.0;
     in property <[PeerRow]> peers;
 
     // Guest connection-lost & auto-reconnect state
@@ -141,7 +140,6 @@ export component MainWindow inherits Window {
 
     callback join-invite-edited(string);
     callback paste-join-invite();
-    callback adjust-join-trim(int);
     callback submit-join();
 
     callback copy-code();
@@ -197,7 +195,6 @@ export component MainWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 display-name <=> root.display-name;
-                mock-mode: root.mock-mode;
                 app-version: root.app-version;
                 update-state: root.update-state;
                 update-label: root.update-label;
@@ -250,13 +247,11 @@ export component MainWindow inherits Window {
                 height: 100%;
                 invite-code <=> root.join-invite-code;
                 display-name <=> root.display-name;
-                trim-ms: root.join-trim-ms;
                 error-text: root.join-error;
                 back => { root.back-to-welcome(); }
                 invite-edited(t) => { root.join-invite-edited(t); }
                 paste-invite => { root.paste-join-invite(); }
                 name-edited(t) => { root.name-edited(t); }
-                adjust-trim(d) => { root.adjust-join-trim(d); }
                 submit => { root.submit-join(); }
                 minimize => { root.minimize-window(); }
                 close => { root.close-window(); }
@@ -372,6 +367,7 @@ export component MainWindow inherits Window {
                 can-media-control: root.can-media-control;
                 wave-bars: root.wave-bars;
                 live-wave-bar: root.live-wave-bar;
+                marquee-time: root.marquee-time;
                 peers: root.peers;
                 handoff-pending: root.handoff-pending;
                 handoff-target-name: root.handoff-target-name;

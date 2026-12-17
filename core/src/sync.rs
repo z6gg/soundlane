@@ -63,7 +63,6 @@ struct Inner {
     t0: Option<f64>,
     offset: Option<f64>,
     delay: f64,
-    trim: f64,
     volume: f32,
     pos: Option<f64>,
     resyncs: u64,
@@ -84,7 +83,6 @@ pub struct PlayerStats {
     pub err_samples: f64,
     pub buffered_ms: f64,
     pub delay: f64,
-    pub trim: f64,
     /// frames received so far
     pub received: u64,
 }
@@ -104,7 +102,6 @@ impl SyncPlayer {
                 t0: None,
                 offset: None,
                 delay: PLAYOUT_DELAY,
-                trim: 0.0,
                 volume: 1.0,
                 pos: None,
                 resyncs: 0,
@@ -127,9 +124,6 @@ impl SyncPlayer {
     pub fn set_delay(&self, v: f64) {
         self.inner.lock().delay = v;
     }
-    pub fn set_trim(&self, v: f64) {
-        self.inner.lock().trim = v;
-    }
     pub fn set_volume(&self, v: f32) {
         self.inner.lock().volume = v;
     }
@@ -146,7 +140,6 @@ impl SyncPlayer {
             err_samples: g.err,
             buffered_ms,
             delay: g.delay,
-            trim: g.trim,
             received: g.received,
         }
     }
@@ -208,7 +201,7 @@ impl SyncPlayer {
             out.fill(0.0);
             return false;
         };
-        let target = (t_play + offset - g.delay - g.trim - t0) * RATE as f64;
+        let target = (t_play + offset - g.delay - t0) * RATE as f64;
         if g.pos.is_none() {
             if !g.packets.contains_key(&((target.floor() as i64).div_euclid(FRAME as i64))) {
                 out.fill(0.0);

@@ -1,9 +1,9 @@
 //! HOST role: captures one app, Opus-encodes it, timestamps it on the host
-//! clock and broadcasts it to every guest. Also relays permissions /
-//! guest streams and drives the handoff.
+//! clock and broadcasts it to every guest. Also relays permissions and drives
+//! the handoff.
 
 use crate::api::*;
-use crate::audio::{start_output, OpusDec, OpusEnc, StreamHandle};
+use crate::audio::{start_output, OpusEnc, StreamHandle};
 use crate::capture::{resolve_source, Capture, FRAME_SAMPLES};
 use crate::code::{diagnose, pack_code, unpack_code};
 use crate::guest::Guest;
@@ -35,8 +35,7 @@ pub struct Peer {
     pub audio: Arc<RTCDataChannel>,
     pub name: Mutex<String>,
     pub ready: watch::Sender<bool>,
-    pub perm: Mutex<(bool, bool)>, // (stream, media)
-    dec: Mutex<Option<OpusDec>>,
+    pub can_media: AtomicBool,
 }
 
 impl Peer {
@@ -295,8 +294,7 @@ impl Host {
             audio: audio.clone(),
             name: Mutex::new(format!("peer{id}")),
             ready,
-            perm: Mutex::new((false, false)),
-            dec: Mutex::new(None),
+            can_media: AtomicBool::new(false),
         });
 
         {
@@ -428,7 +426,7 @@ impl Host {
         }
         let res: Result<()> = async {
             let g2 = Guest::new(
-                JoinOptions { net: self.opts.net.clone(), name: self.opts.name.clone(), trim_ms: 0 },
+                JoinOptions { net: self.opts.net.clone(), name: self.opts.name.clone() },
                 self.ev.clone(),
                 self.int.clone(),
             );
@@ -454,29 +452,6 @@ impl Host {
         if m.len() >= 9 && m[0] == b'P' {
             let t1 = be_f64(&m[1..9]);
             send_raw(&peer.audio, &frame_pong(t1, now())).await;
-        } else if m.len() > 5 && m[0] == b'S' {
-            if !peer.perm.lock().0 {
-                return;
-            }
-            let idx_bytes = &m[1..5];
-            let opus = &m[5..];
-            let fwd = frame_b(peer.id as u8, idx_bytes, opus);
-            let others: Vec<Arc<Peer>> = self.peers.lock().values().filter(|p| p.id != peer.id).cloned().collect();
-            for p in others {
-                send_audio(&p.audio, &fwd).await;
-            }
-            if !self.opts.mute_host {
-                self.ensure_player();
-                let mut g = peer.dec.lock();
-                if g.is_none() {
-                    *g = OpusDec::new().ok();
-                }
-                if let Some(d) = g.as_mut() {
-                    if let Ok(pcm) = d.decode(opus) {
-                        self.player.add(be_u32(idx_bytes), &pcm);
-                    }
-                }
-            }
         }
     }
 
@@ -620,15 +595,11 @@ impl Host {
                     .peers
                     .lock()
                     .values()
-                    .map(|p| {
-                        let (can_stream, can_media) = *p.perm.lock();
-                        PeerInfo {
-                            id: p.id,
-                            name: p.name(),
-                            state: p.pc.connection_state().to_string(),
-                            can_stream,
-                            can_media,
-                        }
+                    .map(|p| PeerInfo {
+                        id: p.id,
+                        name: p.name(),
+                        state: p.pc.connection_state().to_string(),
+                        can_media: p.can_media.load(Ordering::Relaxed),
                     })
                     .collect();
                 v.sort_by_key(|p| p.id);
@@ -669,19 +640,10 @@ impl Host {
             self.ev.error(format!("no peer {id}"));
             return;
         };
-        if on && perm == Permission::Stream && p.id > 255 {
-            self.ev.error("this peer id is too large to stream (max 255)".into());
-            return;
+        match perm {
+            Permission::Media => p.can_media.store(on, Ordering::Relaxed),
         }
-        let (s, m) = {
-            let mut g = p.perm.lock();
-            match perm {
-                Permission::Stream => g.0 = on,
-                Permission::Media => g.1 = on,
-            }
-            *g
-        };
-        send_text(&p.ctl, crate::protocol::perm(s, m)).await;
+        send_text(&p.ctl, crate::protocol::perm(p.can_media.load(Ordering::Relaxed))).await;
         self.ev.emit(Event::Info(format!(
             "{} may {}{}",
             p.name(),
@@ -738,7 +700,7 @@ impl Host {
     }
 
     async fn handle_peer_media(self: &Arc<Self>, peer: &Arc<Peer>, action: MediaAction) {
-        if !peer.perm.lock().1 {
+        if !peer.can_media.load(Ordering::Relaxed) {
             send_text(&peer.ctl, media_result(false, "you do not have permission")).await;
         } else {
             let me = self.clone();

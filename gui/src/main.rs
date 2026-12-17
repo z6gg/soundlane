@@ -24,10 +24,6 @@ slint::include_modules!();
     about = "Serverless P2P shared listening — Slint desktop GUI"
 )]
 struct Cli {
-    /// Use mock core with simulated audio and dummy peers (no networking/soundcard needed)
-    #[arg(long)]
-    mock: bool,
-
     /// Initial display name (overrides saved config for this session)
     #[arg(long)]
     name: Option<String>,
@@ -74,12 +70,8 @@ impl AppRuntime {
         Some(slint::Image::from_rgba8(buf))
     }
 
-    fn spawn_core(mock: bool) -> CoreHandle {
-        if mock {
-            soundlane_core::mock::spawn()
-        } else {
-            soundlane_core::spawn()
-        }
+    fn spawn_core() -> CoreHandle {
+        soundlane_core::spawn()
     }
 
     fn ensure_clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
@@ -124,25 +116,18 @@ impl AppRuntime {
                 Out::CopyClipboard(code) => self.copy_text(&code),
                 Out::SaveConfig(cfg) => cfg.save(),
                 Out::RespawnCore => {
-                    self.core = Self::spawn_core(self.state.mock);
+                    self.core = Self::spawn_core();
                 }
-                Out::RestartApp => {
-                    if self.state.mock {
-                        self.state
-                            .set_toast("Mock mode: restart skipped", ToastKind::Info);
-                    } else {
-                        match soundlane_core::update::relaunch_after_update() {
-                            Ok(()) => {
-                                let _ = window.hide();
-                                let _ = slint::quit_event_loop();
-                            }
-                            Err(e) => {
-                                self.state
-                                    .set_toast(format!("Restart failed: {e}"), ToastKind::Error);
-                            }
-                        }
+                Out::RestartApp => match soundlane_core::update::relaunch_after_update() {
+                    Ok(()) => {
+                        let _ = window.hide();
+                        let _ = slint::quit_event_loop();
                     }
-                }
+                    Err(e) => {
+                        self.state
+                            .set_toast(format!("Restart failed: {e}"), ToastKind::Error);
+                    }
+                },
                 Out::ExitApp => {
                     let _ = window.hide();
                     let _ = slint::quit_event_loop();
@@ -158,6 +143,7 @@ impl AppRuntime {
             }
         }
         window.set_live_wave_bar(self.state.live_wave_bar);
+        window.set_marquee_time(self.state.marquee_time);
     }
 
     fn sync_ui(&mut self, window: &MainWindow) {
@@ -202,7 +188,6 @@ impl AppRuntime {
         window.set_host_error(s.host_error.clone().unwrap_or_default().into());
 
         // Join setup
-        window.set_join_trim_ms(s.join_trim_ms);
         window.set_join_error(s.join_error.clone().unwrap_or_default().into());
 
         // Exchange & Invite modal
@@ -338,11 +323,10 @@ fn main() -> Result<(), slint::PlatformError> {
     };
 
     let saved = GuiConfig::load();
-    let state = GuiState::new(saved, cli.name, stun, cli.mock).with_signal(signal);
-    let core = AppRuntime::spawn_core(cli.mock);
+    let state = GuiState::new(saved, cli.name, stun).with_signal(signal);
+    let core = AppRuntime::spawn_core();
 
     let window = MainWindow::new()?;
-    window.set_mock_mode(cli.mock);
     window.set_is_linux(cfg!(target_os = "linux"));
     window.set_app_version(VERSION.into());
 
@@ -364,7 +348,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }));
 
     rt.borrow_mut().sync_ui(&window);
-    if !cli.no_update_check && !cli.mock {
+    if !cli.no_update_check {
         let mut r = rt.borrow_mut();
         let outs = r.state.check_for_updates(false);
         r.run_outs(outs, &window);
@@ -480,9 +464,6 @@ fn main() -> Result<(), slint::PlatformError> {
             r.state.join_invite_code = pasted;
             r.state.join_error = None;
         }
-    });
-    bind!(on_adjust_join_trim, |r, _w, delta| {
-        r.state.adjust_join_trim(delta);
     });
     bind!(on_submit_join, |r, w| {
         let outs = r.state.submit_join();

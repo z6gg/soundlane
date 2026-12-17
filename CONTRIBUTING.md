@@ -31,17 +31,10 @@ Please keep these boundaries in mind when making changes:
     libwayland-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libegl1-mesa-dev
   ```
 
-### Fast UI Iteration with Mock Core
-You can build and test the Slint desktop app without audio hardware or network access using `soundlane_core::mock::spawn()`:
-
-```bash
-cargo run -p soundlane-gui -- --mock
-```
-
 ### Testing & Linting Before Opening a PR
 
 ```bash
-# Run all unit, mock, and live WebRTC end-to-end tests
+# Run all unit and live WebRTC end-to-end tests
 cargo test --workspace -- --test-threads=1
 
 # Zero-warning Clippy across the workspace

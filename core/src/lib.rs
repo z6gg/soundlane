@@ -20,7 +20,6 @@ pub mod code;
 mod guest;
 mod host;
 pub mod media;
-pub mod mock;
 pub mod protocol;
 mod rtc;
 pub mod signal;
@@ -70,7 +69,7 @@ pub enum Internal {
     JoinFailed(usize),
 }
 
-/// The two channel ends a frontend holds. Same type for the real core and the mock.
+/// The two channel ends a frontend holds.
 pub struct CoreHandle {
     cmd: std_mpsc::Sender<Command>,
     events: parking_lot::Mutex<std_mpsc::Receiver<Event>>,

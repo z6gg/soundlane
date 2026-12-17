@@ -56,6 +56,7 @@ export component DashboardScreen inherits Rectangle {
         0.7, 0.8, 0.6, 0.5, 0.6, 0.5, 0.4, 0.5, 0.3, 0.2
     ];
     in property <float> live-wave-bar: 0.08;
+    in property <float> marquee-time: 0.0;
 
     in property <[PeerRow]> peers;
     in property <bool> handoff-pending: false;
@@ -272,12 +273,48 @@ export component DashboardScreen inherits Rectangle {
                                     alignment: center;
                                     spacing: 2px;
 
-                                    Text {
-                                        text: root.track-title != "" ? root.track-title : root.active-app-name;
-                                        font-size: 13px;
-                                        font-weight: 600;
-                                        color: Theme.text-primary;
-                                        overflow: elide;
+                                    // Marquee title: scrolls smoothly back-and-forth only when overflowing
+                                    title-clip := Rectangle {
+                                        height: title-measure.preferred-height;
+                                        clip: true;
+                                        background: transparent;
+
+                                        property <string> label: root.track-title != "" ? root.track-title : root.active-app-name;
+                                        property <length> overflow-px: max(0px, title-measure.preferred-width - self.width);
+                                        property <bool> needs-scroll: self.overflow-px > 2px;
+                                        property <float> ov: self.overflow-px / 1px;
+                                        property <float> pause-start: 1.8;
+                                        property <float> scroll-dur: max(1.2, self.ov / 28.0);
+                                        property <float> pause-end: 1.4;
+                                        property <float> return-dur: max(0.9, self.ov / 42.0);
+                                        property <float> cycle: self.pause-start + self.scroll-dur + self.pause-end + self.return-dur;
+                                        property <float> phase: self.needs-scroll ? mod(root.marquee-time, self.cycle) : 0.0;
+                                        property <float> raw-p: !self.needs-scroll ? 0.0
+                                            : self.phase < self.pause-start ? 0.0
+                                            : self.phase < self.pause-start + self.scroll-dur
+                                                ? (self.phase - self.pause-start) / self.scroll-dur
+                                            : self.phase < self.pause-start + self.scroll-dur + self.pause-end ? 1.0
+                                            : 1.0 - (self.phase - self.pause-start - self.scroll-dur - self.pause-end) / self.return-dur;
+                                        property <float> eased-p: self.raw-p * self.raw-p * (3.0 - 2.0 * self.raw-p);
+
+                                        title-measure := Text {
+                                            text: parent.label;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            visible: false;
+                                        }
+
+                                        Text {
+                                            x: -parent.overflow-px * parent.eased-p;
+                                            y: 0px;
+                                            width: title-measure.preferred-width;
+                                            height: parent.height;
+                                            text: parent.label;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                        }
                                     }
 
                                     HorizontalLayout {

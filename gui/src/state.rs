@@ -408,7 +408,6 @@ pub fn prettify_handoff_status(raw: &str) -> (String, ToastKind, bool) {
 }
 
 pub struct GuiState {
-    pub mock: bool,
     pub stun: Option<String>,
     pub signal: Option<String>,
     pub room_code: String,
@@ -435,7 +434,6 @@ pub struct GuiState {
 
     // Join setup
     pub join_invite_code: String,
-    pub join_trim_ms: i32,
     pub join_error: Option<String>,
 
     // Exchange / Add invite
@@ -457,9 +455,7 @@ pub struct GuiState {
     pub track: Option<TrackInfo>,
     pub delay_ms: u32,
     pub volume: u8,
-    pub trim_ms: i32,
     pub can_media: bool,
-    pub can_stream: bool,
     pub peers: Vec<PeerInfo>,
 
     // Guest auto-reconnect state
@@ -494,6 +490,7 @@ pub struct GuiState {
     pub wave_bars: [f32; WAVE_BAR_COUNT],
     pub live_wave_bar: f32,
     pub wave_tick: u32,
+    pub marquee_time: f32,
 
     pub modal: ModalKind,
     pub toast: Option<Toast>,
@@ -514,12 +511,7 @@ pub struct GuiState {
 }
 
 impl GuiState {
-    pub fn new(
-        config: GuiConfig,
-        cli_name: Option<String>,
-        stun: Option<String>,
-        mock: bool,
-    ) -> Self {
+    pub fn new(config: GuiConfig, cli_name: Option<String>, stun: Option<String>) -> Self {
         let config = config.sanitized();
         let display_name = cli_name
             .map(|s| s.trim().to_string())
@@ -528,7 +520,6 @@ impl GuiState {
             .unwrap_or_else(default_system_name);
 
         Self {
-            mock,
             stun,
             signal: None,
             room_code: String::new(),
@@ -550,7 +541,6 @@ impl GuiState {
             host_advanced_open: false,
             host_error: None,
             join_invite_code: String::new(),
-            join_trim_ms: config.trim_ms,
             join_error: None,
             invite_code: String::new(),
             invite_stun: false,
@@ -568,9 +558,7 @@ impl GuiState {
             track: None,
             delay_ms: 400,
             volume: config.volume,
-            trim_ms: config.trim_ms,
             can_media: false,
-            can_stream: false,
             peers: Vec::new(),
             last_room_code: None,
             user_leaving: false,
@@ -597,6 +585,7 @@ impl GuiState {
             wave_bars: [0.08; WAVE_BAR_COUNT],
             live_wave_bar: 0.08,
             wave_tick: 0,
+            marquee_time: 0.0,
             modal: ModalKind::None,
             toast: None,
             config_save_ticks: 0,
@@ -632,7 +621,6 @@ impl GuiState {
         GuiConfig {
             display_name: Some(self.display_name.clone()),
             volume: self.volume,
-            trim_ms: self.trim_ms,
         }
         .sanitized()
     }
@@ -724,7 +712,6 @@ impl GuiState {
             signal: self.signal.clone(),
             ..NetOptions::default()
         };
-        opts.trim_ms = self.trim_ms;
 
         vec![
             Out::RespawnCore,
@@ -805,7 +792,6 @@ impl GuiState {
         self.handoff_selected_idx = -1;
         self.handoff_error = None;
         self.can_media = false;
-        self.can_stream = false;
         self.peers.clear();
         self.last_room_code = None;
         self.user_leaving = false;
@@ -813,6 +799,7 @@ impl GuiState {
         self.zero_audio_state();
         self.wave_bars = [0.08; WAVE_BAR_COUNT];
         self.live_wave_bar = 0.08;
+        self.marquee_time = 0.0;
         self.modal = ModalKind::None;
         self.dirty_peers = true;
         self.dirty_track = true;
@@ -829,7 +816,6 @@ impl GuiState {
 
     pub fn open_join_setup(&mut self) -> Vec<Out> {
         self.join_error = None;
-        self.join_trim_ms = self.trim_ms;
         self.screen = Screen::JoinSetup;
         vec![Out::SaveConfig(self.snapshot_config())]
     }
@@ -909,11 +895,6 @@ impl GuiState {
         ]
     }
 
-    pub fn adjust_join_trim(&mut self, delta_ms: i32) {
-        self.join_trim_ms = (self.join_trim_ms + delta_ms).clamp(-2000, 2000);
-        self.trim_ms = self.join_trim_ms;
-    }
-
     pub fn submit_join(&mut self) -> Vec<Out> {
         let invite = self.join_invite_code.trim().to_string();
         if invite.is_empty() {
@@ -928,8 +909,6 @@ impl GuiState {
             signal: self.signal.clone(),
             ..NetOptions::default()
         };
-        opts.trim_ms = self.join_trim_ms;
-        self.trim_ms = self.join_trim_ms;
 
         self.join_error = None;
         self.user_leaving = false;
@@ -1409,6 +1388,10 @@ impl GuiState {
 
         if self.screen == Screen::Dashboard {
             self.wave_tick = self.wave_tick.wrapping_add(1);
+            self.marquee_time += 0.016;
+            if self.marquee_time > 3600.0 {
+                self.marquee_time = 0.0;
+            }
             let t = self.wave_tick as f32 * 0.14;
 
             if self.play_toggle_lock_ticks > 0 {
@@ -1504,6 +1487,7 @@ impl GuiState {
                 let promoted_in_room = self.screen == Screen::Dashboard;
                 self.role = Some(Role::Host);
                 self.active_app = app;
+                self.marquee_time = 0.0;
                 self.host_monitored = monitored;
                 self.broadcast_muted = false;
                 self.is_playing = true;
@@ -1519,7 +1503,6 @@ impl GuiState {
                 self.handoff_error = None;
                 if promoted_in_room {
                     self.can_media = false;
-                    self.can_stream = false;
                     self.track = None;
                     self.dirty_track = true;
                     if matches!(self.modal, ModalKind::IncomingHandoff { .. }) {
@@ -1586,6 +1569,7 @@ impl GuiState {
                 let was_disconnected = self.connection_lost;
                 self.role = Some(Role::Guest);
                 self.active_app = app;
+                self.marquee_time = 0.0;
                 self.screen = Screen::Dashboard;
                 self.is_playing = true;
                 self.play_toggle_lock_ticks = 0;
@@ -1596,7 +1580,6 @@ impl GuiState {
                 self.handoff_pending = false;
                 self.handoff_target_name.clear();
                 self.can_media = false;
-                self.can_stream = false;
                 self.track = None;
                 self.dirty_track = true;
                 if was_host {
@@ -1639,7 +1622,6 @@ impl GuiState {
                         id,
                         name: name.clone(),
                         state: "connected".into(),
-                        can_stream: false,
                         can_media: false,
                     });
                     self.dirty_peers = true;
@@ -1662,10 +1644,7 @@ impl GuiState {
                 self.dirty_peers = true;
                 Vec::new()
             }
-            Event::Latency(info) => {
-                self.trim_ms = info.trim_ms;
-                Vec::new()
-            }
+            Event::Latency(_) => Vec::new(),
             Event::AudioLevel(level) => {
                 let clamped = level.clamp(0.0, 1.0);
                 if clamped > self.audio_peak {
@@ -1681,17 +1660,22 @@ impl GuiState {
                 Vec::new()
             }
             Event::NowPlaying(track) => {
-                self.track = if supports_track_metadata(&self.active_app) {
+                let next = if supports_track_metadata(&self.active_app) {
                     track
                 } else {
                     None
                 };
+                if self.track.as_ref().map(|t| &t.title) != next.as_ref().map(|t| &t.title) {
+                    self.marquee_time = 0.0;
+                }
+                self.track = next;
                 self.dirty_track = true;
                 Vec::new()
             }
             Event::SourceChanged { app } => {
                 let desc = describe_app(&app);
                 self.active_app = app;
+                self.marquee_time = 0.0;
                 self.track = None;
                 self.dirty_track = true;
                 if self.modal == ModalKind::SwitchApp {
@@ -1726,8 +1710,7 @@ impl GuiState {
                 );
                 Vec::new()
             }
-            Event::PermissionChanged { stream, media } => {
-                self.can_stream = stream;
+            Event::PermissionChanged { media } => {
                 self.can_media = media;
                 let msg = if media {
                     "Media controls enabled"
@@ -1874,7 +1857,6 @@ impl GuiState {
                             self.host_monitored = false;
                             self.broadcast_muted = false;
                             self.can_media = false;
-                            self.can_stream = false;
                             self.last_room_code = None;
                             self.track = None;
                             self.dirty_track = true;
@@ -2048,7 +2030,7 @@ impl GuiState {
                 self.update_progress = 100;
                 self.manual_update_check = false;
                 // Never interrupt a live listening session: only auto-restart when idle.
-                if !self.mock && !self.is_session_active() {
+                if !self.is_session_active() {
                     self.set_toast(
                         format!("Updated to {version} — restarting..."),
                         ToastKind::Success,
@@ -2112,11 +2094,9 @@ mod tests {
             GuiConfig {
                 display_name: Some("tester".into()),
                 volume: 80,
-                trim_ms: 10,
             },
             None,
             Some(soundlane_core::api::DEFAULT_STUN.into()),
-            true,
         )
     }
 
@@ -2242,10 +2222,9 @@ mod tests {
     }
 
     #[test]
-    fn guest_flow_media_gate_trim_and_handoff_decline() {
+    fn guest_flow_media_gate_and_handoff_decline() {
         let mut s = make_state();
         s.open_join_setup();
-        assert_eq!(s.join_trim_ms, 10);
         s.join_invite_code = "O-HOST".into();
 
         let outs = s.submit_join();
@@ -2271,10 +2250,7 @@ mod tests {
         assert!(s.play_pause().is_empty());
         assert!(s.toast.is_some());
 
-        s.on_core_event(Event::PermissionChanged {
-            stream: false,
-            media: true,
-        });
+        s.on_core_event(Event::PermissionChanged { media: true });
         assert!(s.can_use_media_controls());
         assert!(s
             .next_track()
@@ -2310,7 +2286,6 @@ mod tests {
             id: 7,
             name: "bob".into(),
             state: "connected".into(),
-            can_stream: false,
             can_media: false,
         }];
 
@@ -2486,7 +2461,6 @@ mod tests {
             GuiConfig::default(),
             Some("tester".into()),
             Some(soundlane_core::api::DEFAULT_STUN.into()),
-            false,
         )
     }
 
@@ -2754,7 +2728,6 @@ mod tests {
             id: 3,
             name: "alice".into(),
             state: "connected".into(),
-            can_stream: false,
             can_media: true,
         }];
 
@@ -2872,7 +2845,6 @@ mod tests {
             id: 2,
             name: "bob".into(),
             state: "connected".into(),
-            can_stream: false,
             can_media: false,
         }];
         s.request_handoff(2);

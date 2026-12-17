@@ -3,9 +3,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/z6gg/soundlane/releases"><img src="https://img.shields.io/badge/Release-v0.1.3-CCFF00?style=for-the-badge&labelColor=141416" alt="Release v0.1.3" /></a>
+  <a href="https://github.com/z6gg/soundlane/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/z6gg/soundlane/build.yml?branch=main&style=for-the-badge&label=CI&color=CCFF00&labelColor=141416" alt="CI Status" /></a>
+  <a href="https://github.com/z6gg/soundlane/releases"><img src="https://img.shields.io/github/v/release/z6gg/soundlane?style=for-the-badge&color=25252A&labelColor=141416" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-25252A?style=for-the-badge&labelColor=141416" alt="Platforms: Windows and Linux" />
-  <img src="https://img.shields.io/badge/Rust-Slint%20%2B%20WebRTC-25252A?style=for-the-badge&labelColor=141416" alt="Built with Rust, Slint, and WebRTC" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-25252A?style=for-the-badge&labelColor=141416" alt="All Rights Reserved License" /></a>
 </p>
 
@@ -31,9 +31,9 @@ Most listening-party tools force everyone onto the same streaming subscription, 
 
 - **Per-App Audio Isolation** — Captures *only* the application you choose (Spotify, YouTube Music, Apple Music, VLC, browser tabs, etc.) via **Windows WASAPI per-process loopback** or **Linux PipeWire / PulseAudio** null-sink routing.
 - **Direct Peer-to-Peer WebRTC + Opus** — High-clarity stereo Opus (`128 kbps` default, configurable) streams directly from host to guests over WebRTC data channels. No accounts, no logins, no media servers.
-- **Sub-Millisecond Clock Sync** — Continuous min-RTT clock estimation and a micro-resampling playout buffer lock every guest to the host's timeline (`< 1 ms` drift), plus per-listener `±trim` for Bluetooth headphones.
+- **Sub-Millisecond Clock Sync** — Continuous min-RTT clock estimation and a micro-resampling playout buffer lock every guest to the host's timeline (`< 1 ms` drift).
 - **One-Step Encrypted Room Codes** — Hosts automatically get a short, reusable room code (e.g. `K7M-4QP`) with lock/unlock and regeneration. Signalling payloads are **ChaCha20-Poly1305** encrypted over hashed topics (`ntfy.sh` with `X-Cache: no`), with full offline manual `O-` / `A-` invite fallback.
-- **Shared Listening Controls** — Live **Now Playing** track title, artist, and album art synced to all guests (Windows SMTC / Linux MPRIS), real-time audio-reactive waveform deck, per-guest media control permissions (`Prev` / `Play-Pause` / `Next`), guest streaming permissions, and seamless **host handoff**.
+- **Shared Listening Controls** — Live **Now Playing** track title, artist, and album art synced to all guests (Windows SMTC / Linux MPRIS), 60 Hz audio-reactive waveform deck, live source switching, broadcast mute, per-guest media control permissions (`Prev` / `Play-Pause` / `Next`), and seamless **host handoff**.
 - **Native Cross-Platform Desktop App** — Lightweight, frameless **Slint** desktop UI (`Windows` & `Linux`, system dark/light theme) with built-in update checking and one-click self-updating.
 
 ---
@@ -72,11 +72,7 @@ Grab the latest automatic build for **Windows (`x64`)** or **Linux (`x64`)** fro
 
 #### Run the Desktop App
 ```bash
-# Live mode (real audio capture & room codes)
 cargo run --release -p soundlane-gui
-
-# Mock mode (simulated audio, Now Playing & peers — no network/audio hardware needed)
-cargo run -p soundlane-gui -- --mock
 ```
 
 ---
@@ -97,7 +93,7 @@ Frontends never depend on `webrtc`, `cpal`, `opus`, or `wasapi` — they communi
 ### Development & Testing
 
 ```bash
-# Run all unit, mock, and live WebRTC end-to-end tests
+# Run all unit and live WebRTC end-to-end tests
 cargo test --workspace -- --test-threads=1
 
 # Strict lint & formatting checks

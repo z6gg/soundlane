@@ -72,56 +72,18 @@ fn host_and_guest_audio_permissions() {
     wait_for(&guest, 5, |e| matches!(e, Event::Error(m) if m.contains("permission")).then_some(()));
     host.send(Command::Allow { peer: id, permission: Permission::Media });
     wait_for(&guest, 10, |e| match e {
-        Event::PermissionChanged { media: true, stream: false } => Some(()),
+        Event::PermissionChanged { media: true } => Some(()),
         _ => None,
     });
     host.send(Command::ListPeers);
     wait_for(&host, 10, |e| match e {
-        Event::Peers(p) if p.len() == 1 && p[0].can_media && !p[0].can_stream => Some(()),
+        Event::Peers(p) if p.len() == 1 && p[0].can_media => Some(()),
         _ => None,
     });
 
     // host quits -> guest ends
     host.send(Command::Quit);
     wait_for(&guest, 20, |e| matches!(e, Event::Ended { .. }).then_some(()));
-}
-
-#[test]
-fn guest_streams_to_the_room_when_allowed() {
-    let host = start_host("hosty");
-    let (a, a_id) = connect(&host, "alice");
-    let (b, _) = connect(&host, "bob");
-    wait_for(&a, 20, |e| matches!(e, Event::Latency(l) if l.rtt_ms.is_some()).then_some(()));
-    a.send(Command::StartStream(Source::App("@sine".into())));
-    wait_for(&a, 5, |e| matches!(e, Event::Error(m) if m.contains("permission")).then_some(()));
-    host.send(Command::Allow { peer: a_id, permission: Permission::Stream });
-    wait_for(&a, 10, |e| matches!(e, Event::PermissionChanged { stream: true, .. }).then_some(()));
-
-    // frames/second bob receives, measured on fresh Latency reports only
-    let rate = |secs: u64| -> f64 {
-        std::thread::sleep(Duration::from_millis(1200));
-        while b.try_recv().is_some() {}
-        let t1 = Instant::now();
-        let f1 = wait_for(&b, 10, |e| match e {
-            Event::Latency(l) => Some(l.frames),
-            _ => None,
-        });
-        std::thread::sleep(Duration::from_secs(secs));
-        let mut f2 = f1;
-        while let Some(e) = b.try_recv() {
-            if let Event::Latency(l) = e {
-                f2 = l.frames;
-            }
-        }
-        (f2 - f1) as f64 / t1.elapsed().as_secs_f64()
-    };
-    let base = rate(3);
-    a.send(Command::StartStream(Source::App("@sine".into())));
-    wait_for(&a, 10, |e| matches!(e, Event::Info(m) if m.starts_with("streaming")).then_some(()));
-    let with = rate(3);
-    // bob now gets the broadcast PLUS alice's relayed stream
-    assert!(with > base * 1.5, "base={base:.0}/s with-stream={with:.0}/s");
-    host.send(Command::Quit);
 }
 
 #[test]

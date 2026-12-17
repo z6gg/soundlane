@@ -1,6 +1,6 @@
 //! The frozen public API of soundlane-core.
 //!
-//! Frontends (cli / gui) talk to the core ONLY through these types:
+//! Frontends (gui) talk to the core ONLY through these types:
 //! they send [`Command`]s in and receive [`Event`]s out over channels.
 //! Frontends must never touch WebRTC or audio.
 //!
@@ -65,36 +65,22 @@ impl HostOptions {
 pub struct JoinOptions {
     pub net: NetOptions,
     pub name: String,
-    /// Fine tune in ms (positive = later), e.g. Bluetooth latency.
-    pub trim_ms: i32,
 }
 
 impl JoinOptions {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { net: NetOptions::default(), name: name.into(), trim_ms: 0 }
+        Self { net: NetOptions::default(), name: name.into() }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
-    Stream,
     Media,
-}
-
-impl Permission {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "stream" => Some(Self::Stream),
-            "media" => Some(Self::Media),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Display for Permission {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Stream => "stream",
             Self::Media => "media",
         })
     }
@@ -135,11 +121,6 @@ pub enum Command {
     SetBroadcastMuted(bool),
 
     // ----- guest -----
-    /// Fine tune playout (ms, positive = later).
-    SetTrim(i32),
-    /// Start streaming your own app to the room (needs the host's permission).
-    StartStream(Source),
-    StopStream,
     /// Reply to [`Event::HandoffRequested`]: accept and broadcast this source.
     AcceptHandoff(Source),
     DeclineHandoff,
@@ -210,7 +191,6 @@ pub struct PeerInfo {
     pub name: String,
     /// Connection state text (`connected`, `connecting`...).
     pub state: String,
-    pub can_stream: bool,
     pub can_media: bool,
 }
 
@@ -219,7 +199,6 @@ pub struct PeerInfo {
 pub struct LatencyInfo {
     pub app: String,
     pub delay_ms: i32,
-    pub trim_ms: i32,
     pub rtt_ms: Option<f64>,
     pub offset_ms: Option<f64>,
     pub sync_error_ms: f64,
@@ -266,7 +245,7 @@ pub enum Event {
     /// Host broadcast mute state changed.
     BroadcastMuted(bool),
     /// Your permissions changed (guest).
-    PermissionChanged { stream: bool, media: bool },
+    PermissionChanged { media: bool },
     /// Result of a play/pause request.
     MediaResult { ok: bool, message: String },
     /// Apps playing audio right now.

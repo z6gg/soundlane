@@ -7,8 +7,6 @@ pub struct GuiConfig {
     pub display_name: Option<String>,
     #[serde(default = "default_volume")]
     pub volume: u8,
-    #[serde(default)]
-    pub trim_ms: i32,
 }
 
 fn default_volume() -> u8 {
@@ -20,7 +18,6 @@ impl Default for GuiConfig {
         Self {
             display_name: None,
             volume: default_volume(),
-            trim_ms: 0,
         }
     }
 }
@@ -28,7 +25,6 @@ impl Default for GuiConfig {
 impl GuiConfig {
     pub fn sanitized(mut self) -> Self {
         self.volume = self.volume.min(100);
-        self.trim_ms = self.trim_ms.clamp(-2000, 2000);
         self.display_name = self
             .display_name
             .map(|s| s.trim().to_string())
@@ -121,13 +117,11 @@ mod tests {
         let cfg = GuiConfig {
             display_name: Some("  alice  ".into()),
             volume: 85,
-            trim_ms: -40,
         };
         cfg.save_to(&path).expect("save config");
         let loaded = GuiConfig::load_from(&path);
         assert_eq!(loaded.display_name.as_deref(), Some("alice"));
         assert_eq!(loaded.volume, 85);
-        assert_eq!(loaded.trim_ms, -40);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -144,15 +138,13 @@ mod tests {
     }
 
     #[test]
-    fn clamps_volume_and_trim_bounds() {
+    fn clamps_volume_bounds() {
         let clamped = GuiConfig {
             display_name: Some("   ".into()),
             volume: 200,
-            trim_ms: 9999,
         }
         .sanitized();
         assert_eq!(clamped.display_name, None);
         assert_eq!(clamped.volume, 100);
-        assert_eq!(clamped.trim_ms, 2000);
     }
 }

@@ -57,22 +57,6 @@ fn dev_name(d: &cpal::Device) -> String {
     d.name().unwrap_or_else(|_| "?".into())
 }
 
-pub fn list_devices() -> Vec<String> {
-    let host = cpal::default_host();
-    let mut v = Vec::new();
-    if let Ok(devs) = host.output_devices() {
-        for (i, d) in devs.enumerate() {
-            v.push(format!("output {i}) {}", dev_name(&d)));
-        }
-    }
-    if let Ok(devs) = host.input_devices() {
-        for (i, d) in devs.enumerate() {
-            v.push(format!("input  {i}) {}", dev_name(&d)));
-        }
-    }
-    v
-}
-
 pub fn list_input_devices() -> Vec<(u32, String)> {
     let host = cpal::default_host();
     host.input_devices()

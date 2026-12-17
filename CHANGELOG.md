@@ -11,6 +11,24 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ---
 
+## [v0.1.4] — 2026-12-17
+
+### Added
+- **GUI — Scrolling Track Title Marquee (`gui/`):**
+  - Added smooth scrolling marquee animation (`marquee_time`) for long Now Playing track titles on the Dashboard, automatically resetting when tracks or sources change.
+
+### Changed
+- **Public Repo Badges & Docs (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `gui/README.md`):**
+  - Restored live dynamic CI and Release badges in `README.md` now that the repository is public and updated docs to match the streamlined feature set.
+
+### Removed
+- **Guest Streaming (`core/`, `gui/`):** Removed legacy guest-to-room audio streaming (`Permission::Stream`, `Command::StartStream`, `Command::StopStream`, `PeerInfo.can_stream`, and `b'S'`/`b'B'` relay paths), now superseded by full Host Handoff.
+- **Sync Trim (`core/`, `gui/`):** Removed pre-join and runtime manual sync trim (`JoinOptions.trim_ms`, `Command::SetTrim`, `SyncPlayer::set_trim`, and the Join Setup trim card) while keeping automatic sub-millisecond clock synchronization intact.
+- **Mock Core (`core/src/mock.rs`, `gui/`):** Removed the mock backend and `--mock` CLI flag.
+- **Dead Code & Unused UI Assets (`core/`, `gui/`):** Removed unused helpers (`audio::list_devices`, `media::media_playpause`, `Permission::parse`), unused icons (`PlayPauseIcon`, `ChevronUpIcon`, `SwitchIcon`), and unused theme tokens (`Theme.radius-sm`, `Theme.radius-lg`).
+
+---
+
 ## [v0.1.3] — 2026-12-17
 
 ### Changed

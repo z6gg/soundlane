@@ -1,16 +1,16 @@
 //! GUEST role: plays the host's stream through the clock-synchronised playout
-//! buffer and (with permission) streams / controls media playback.
+//! buffer and (with permission) controls media playback.
 //! Also takes part in handoffs (becoming the new host, or following one).
 
 use crate::api::*;
-use crate::audio::{start_output, OpusDec, OpusEnc, StreamHandle};
-use crate::capture::{resolve_source, Capture, FRAME_SAMPLES};
+use crate::audio::{start_output, OpusDec, StreamHandle};
+use crate::capture::resolve_source;
 use crate::code::{diagnose, pack_code, unpack_code};
 use crate::host::Host;
 use crate::protocol::*;
 use crate::rtc::*;
 use crate::signal::{self, NtfyBroker, SignalBroker, SignalMsg};
-use crate::sync::{now, ClockSync, SyncPlayer, FRAME_DUR, RATE};
+use crate::sync::{now, ClockSync, SyncPlayer, RATE};
 use crate::{Emitter, Internal};
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
@@ -33,7 +33,6 @@ pub struct Guest {
     player: Arc<SyncPlayer>,
     sync: Mutex<ClockSync>,
     dec: Mutex<Option<OpusDec>>,
-    decs: Mutex<HashMap<u8, OpusDec>>,
     audio: Mutex<Option<Arc<RTCDataChannel>>>,
     ctl: Mutex<Option<Arc<RTCDataChannel>>>,
     pc: Mutex<Option<Arc<RTCPeerConnection>>>,
@@ -48,9 +47,7 @@ pub struct Guest {
     answers: Mutex<HashMap<u32, String>>,
     handoff_aborted: AtomicBool,
     next: Mutex<Option<Arc<Guest>>>,
-    perm: Mutex<(bool, bool)>,
-    streaming: AtomicBool,
-    stream_cap: Mutex<Option<Arc<dyn Capture>>>,
+    can_media: AtomicBool,
     out: Mutex<Option<StreamHandle>>,
     started: AtomicBool,
     cancel: CancellationToken,
@@ -59,7 +56,6 @@ pub struct Guest {
 impl Guest {
     pub fn new(opts: JoinOptions, ev: Emitter, int: mpsc::UnboundedSender<Internal>) -> Arc<Self> {
         let player = Arc::new(SyncPlayer::new());
-        player.set_trim(opts.trim_ms as f64 / 1000.0);
         let (hello, _) = watch::channel(false);
         Arc::new(Self {
             opts,
@@ -68,7 +64,6 @@ impl Guest {
             player,
             sync: Mutex::new(ClockSync::default()),
             dec: Mutex::new(OpusDec::new().ok()),
-            decs: Mutex::new(HashMap::new()),
             audio: Mutex::new(None),
             ctl: Mutex::new(None),
             pc: Mutex::new(None),
@@ -83,9 +78,7 @@ impl Guest {
             answers: Mutex::new(HashMap::new()),
             handoff_aborted: AtomicBool::new(false),
             next: Mutex::new(None),
-            perm: Mutex::new((false, false)),
-            streaming: AtomicBool::new(false),
-            stream_cap: Mutex::new(None),
+            can_media: AtomicBool::new(false),
             out: Mutex::new(None),
             started: AtomicBool::new(false),
             cancel: CancellationToken::new(),
@@ -302,7 +295,6 @@ impl Guest {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.player.set_trim(self.opts.trim_ms as f64 / 1000.0);
         match start_output(self.player.clone(), self.opts.net.output) {
             Ok(h) => *self.out.lock() = Some(h),
             Err(e) => self.ev.error(format!("{e}")),
@@ -335,7 +327,6 @@ impl Guest {
         LatencyInfo {
             app: self.app(),
             delay_ms: (st.delay * 1000.0) as i32,
-            trim_ms: (st.trim * 1000.0) as i32,
             rtt_ms: s.rtt.map(|r| r * 1000.0),
             offset_ms: s.offset.map(|o| o * 1000.0),
             sync_error_ms: st.err_samples / RATE as f64 * 1000.0,
@@ -408,13 +399,9 @@ impl Guest {
                 self.ev.emit(Event::HandoffRequested { from });
             }
             "perm" => {
-                let s = o.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
                 let m = o.get("media").and_then(|v| v.as_bool()).unwrap_or(false);
-                *self.perm.lock() = (s, m);
-                self.ev.emit(Event::PermissionChanged { stream: s, media: m });
-                if !s && self.streaming.load(Ordering::SeqCst) {
-                    self.stop_stream();
-                }
+                self.can_media.store(m, Ordering::Relaxed);
+                self.ev.emit(Event::PermissionChanged { media: m });
             }
             "media_result" => {
                 self.ev.emit(Event::MediaResult {
@@ -471,15 +458,6 @@ impl Guest {
                 let mut s = self.sync.lock();
                 s.add(t1, t2, now());
                 self.player.set_offset(s.offset);
-            }
-            b'B' if m.len() > 6 => {
-                let src = m[1];
-                let idx = be_u32(&m[2..6]);
-                let mut g = self.decs.lock();
-                let d = g.entry(src).or_insert_with(|| OpusDec::new().expect("opus decoder"));
-                if let Ok(pcm) = d.decode(&m[6..]) {
-                    self.player.add(idx, &pcm);
-                }
             }
             _ => {}
         }
@@ -636,19 +614,10 @@ impl Guest {
     pub async fn handle(self: &Arc<Self>, cmd: Command) {
         match cmd {
             Command::SetVolume(v) => self.player.set_volume(v.min(100) as f32 / 100.0),
-            Command::SetTrim(ms) => {
-                self.player.set_trim(ms as f64 / 1000.0);
-                self.ev.emit(Event::Info(format!("trim = {ms} ms (positive = later)")));
-            }
             Command::Status => self.ev.emit(Event::Latency(self.latency())),
             Command::PlayPause => self.request_media("media", "play/pause").await,
             Command::NextTrack => self.request_media("media_next", "next track").await,
             Command::PrevTrack => self.request_media("media_prev", "previous track").await,
-            Command::StopStream => {
-                self.stop_stream();
-                self.ev.emit(Event::Info("stopped streaming".into()));
-            }
-            Command::StartStream(src) => self.start_stream(src),
             Command::AcceptHandoff(src) => {
                 let me = self.clone();
                 tokio::spawn(async move { me.do_promote(src).await });
@@ -659,7 +628,7 @@ impl Guest {
     }
 
     async fn request_media(&self, msg_type: &str, label: &str) {
-        if !self.perm.lock().1 {
+        if !self.can_media.load(Ordering::Relaxed) {
             self.ev.error("the host has not given you permission to control media".into());
             return;
         }
@@ -670,87 +639,8 @@ impl Guest {
         }
     }
 
-    fn start_stream(self: &Arc<Self>, src: Source) {
-        if !self.perm.lock().0 {
-            self.ev.error("the host has not given you permission to stream".into());
-            return;
-        }
-        if self.streaming.load(Ordering::SeqCst) {
-            self.ev.error("already streaming - stop it first".into());
-            return;
-        }
-        if self.sync.lock().offset.is_none() || self.player.t0().is_none() {
-            self.ev.error("clock not synced yet - try again in a few seconds".into());
-            return;
-        }
-        let cap = match resolve_source(&src, true).and_then(|(c, note)| {
-            if let Some(n) = note {
-                self.ev.emit(Event::Info(n));
-            }
-            c.start()?;
-            Ok(c)
-        }) {
-            Ok(c) => c,
-            Err(e) => {
-                self.ev.error(format!("{e}"));
-                return;
-            }
-        };
-        *self.stream_cap.lock() = Some(cap.clone());
-        self.streaming.store(true, Ordering::SeqCst);
-        let (tx, mut rx) = mpsc::unbounded_channel::<(u32, Vec<u8>)>();
-        let me = self.clone();
-        tokio::spawn(async move {
-            while let Some((idx, pkt)) = rx.recv().await {
-                let a = me.audio.lock().clone();
-                if let Some(a) = a {
-                    send_audio(&a, &frame_s(idx, &pkt)).await;
-                }
-            }
-        });
-        let me = self.clone();
-        let label = cap.label();
-        std::thread::spawn(move || {
-            let Ok(mut enc) = OpusEnc::new(128_000) else { return };
-            let mut next_idx: i64 = 0;
-            while me.streaming.load(Ordering::SeqCst) {
-                let Some(raw) = cap.read() else { break };
-                if raw.len() != FRAME_SAMPLES {
-                    break;
-                }
-                let (off, t0) = (me.sync.lock().offset, me.player.t0());
-                let (Some(off), Some(t0)) = (off, t0) else { continue };
-                let expected = ((now() + off - t0) / FRAME_DUR) as i64;
-                let diff = next_idx - expected;
-                if diff > 3 {
-                    continue;
-                }
-                if diff < -5 {
-                    next_idx = expected;
-                }
-                let idx = next_idx as u32;
-                next_idx += 1;
-                if let Ok(pkt) = enc.encode(&raw) {
-                    let _ = tx.send((idx, pkt));
-                }
-            }
-            if me.streaming.load(Ordering::SeqCst) {
-                me.ev.error("your audio source ended".into());
-            }
-        });
-        self.ev.emit(Event::Info(format!("streaming {label} to the room")));
-    }
-
-    fn stop_stream(&self) {
-        self.streaming.store(false, Ordering::SeqCst);
-        if let Some(c) = self.stream_cap.lock().take() {
-            c.stop();
-        }
-    }
-
     pub async fn close(&self) {
         self.cancel.cancel();
-        self.stop_stream();
         self.done.store(true, Ordering::SeqCst);
         if let Some(mut h) = self.out.lock().take() {
             h.stop();

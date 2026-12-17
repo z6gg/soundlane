@@ -6,8 +6,6 @@
 //!
 //! audio frames
 //!   `A` u32be idx + opus        host -> guests   (the broadcast)
-//!   `S` u32be idx + opus        guest -> host    (a permitted guest streaming)
-//!   `B` u8 src + u32be idx + opus   host -> other guests (relayed `S`)
 //!   `P` f64be t1                guest -> host    (clock ping)
 //!   `R` f64be t1 + f64be t2     host -> guest    (clock pong)
 
@@ -28,21 +26,6 @@ pub fn frame_a(idx: u32, opus: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(5 + opus.len());
     m.push(b'A');
     m.extend_from_slice(&idx.to_be_bytes());
-    m.extend_from_slice(opus);
-    m
-}
-
-pub fn frame_s(idx: u32, opus: &[u8]) -> Vec<u8> {
-    let mut m = frame_a(idx, opus);
-    m[0] = b'S';
-    m
-}
-
-pub fn frame_b(src: u8, idx_bytes: &[u8], opus: &[u8]) -> Vec<u8> {
-    let mut m = Vec::with_capacity(6 + opus.len());
-    m.push(b'B');
-    m.push(src);
-    m.extend_from_slice(idx_bytes);
     m.extend_from_slice(opus);
     m
 }
@@ -78,8 +61,8 @@ pub fn hello(t0: f64, delay: f64, app: &str) -> String {
 pub fn hi(name: &str) -> String {
     json!({"t": "hi", "name": name}).to_string()
 }
-pub fn perm(stream: bool, media: bool) -> String {
-    json!({"t": "perm", "stream": stream, "media": media}).to_string()
+pub fn perm(media: bool) -> String {
+    json!({"t": "perm", "stream": false, "media": media}).to_string()
 }
 pub fn media_result(ok: bool, msg: &str) -> String {
     json!({"t": "media_result", "ok": ok, "msg": msg}).to_string()
@@ -167,7 +150,6 @@ mod tests {
     fn frames() {
         let f = frame_a(7, b"op");
         assert_eq!(f, [b'A', 0, 0, 0, 7, b'o', b'p']);
-        assert_eq!(frame_s(7, b"op")[0], b'S');
         let p = frame_pong(1.5, 2.5);
         assert_eq!(be_f64(&p[1..9]), 1.5);
         assert_eq!(be_f64(&p[9..17]), 2.5);

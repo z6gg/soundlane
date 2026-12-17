@@ -2,7 +2,6 @@ import { Theme } from "theme.slint";
 import {
     FramelessTopBar,
     PrimaryButton,
-    SecondaryButton,
     CircleIconButton,
     IconButton,
     TextInputBox,
@@ -12,14 +11,12 @@ import { BackIcon, PasteIcon } from "icons.slint";
 export component JoinSetupScreen inherits Rectangle {
     in-out property <string> invite-code;
     in-out property <string> display-name;
-    in property <int> trim-ms: 0;
     in property <string> error-text;
 
     callback back();
     callback invite-edited(string);
     callback paste-invite();
     callback name-edited(string);
-    callback adjust-trim(int);
     callback submit();
     callback minimize();
     callback close();
@@ -108,71 +105,6 @@ export component JoinSetupScreen inherits Rectangle {
                         placeholder: "Your name";
                         edited(t) => { root.name-edited(t); }
                         accepted(_) => { root.submit(); }
-                    }
-                }
-
-                Rectangle {
-                    border-radius: 14px;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    background: Theme.bg-surface;
-
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-
-                        HorizontalLayout {
-                            alignment: space-between;
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text {
-                                    text: "Sync trim";
-                                    font-size: 13px;
-                                    font-weight: 600;
-                                    color: Theme.text-primary;
-                                }
-                                Text {
-                                    text: "Offset Bluetooth headphone delay";
-                                    font-size: 11px;
-                                    color: Theme.text-muted;
-                                }
-                            }
-                            Text {
-                                text: (root.trim-ms >= 0 ? "+" : "") + root.trim-ms + " ms";
-                                font-size: 12px;
-                                font-weight: 700;
-                                color: Theme.text-primary;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            SecondaryButton {
-                                horizontal-stretch: 1;
-                                height: 30px;
-                                label: "-50";
-                                clicked => { root.adjust-trim(-50); }
-                            }
-                            SecondaryButton {
-                                horizontal-stretch: 1;
-                                height: 30px;
-                                label: "-10";
-                                clicked => { root.adjust-trim(-10); }
-                            }
-                            SecondaryButton {
-                                horizontal-stretch: 1;
-                                height: 30px;
-                                label: "+10";
-                                clicked => { root.adjust-trim(10); }
-                            }
-                            SecondaryButton {
-                                horizontal-stretch: 1;
-                                height: 30px;
-                                label: "+50";
-                                clicked => { root.adjust-trim(50); }
-                            }
-                        }
                     }
                 }
 

@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { SoundLaneLogo } from "brand.slint";
 import { AppLogo } from "app_icons.slint";
-import { FramelessTopBar, TextInputBox, StatusPill } from "components.slint";
+import { FramelessTopBar, TextInputBox } from "components.slint";
 import { RadioIcon, HeadphonesIcon, ChevronRightIcon, RefreshIcon } from "icons.slint";
 
 component RoleActionCard inherits Rectangle {
@@ -85,7 +85,6 @@ component RoleActionCard inherits Rectangle {
 
 export component WelcomeScreen inherits Rectangle {
     in-out property <string> display-name;
-    in property <bool> mock-mode: false;
     in property <string> app-version: "";
     // 0=Idle, 1=Checking, 2=Available, 3=Downloading, 4=Installing, 5=ReadyToRestart, 6=Failed
     in property <int> update-state: 0;
@@ -116,13 +115,6 @@ export component WelcomeScreen inherits Rectangle {
                 border-radius: 2px;
                 y: (parent.height - self.height) / 2;
                 background: Theme.bg-elevated;
-            }
-
-            if root.mock-mode: StatusPill {
-                label: "MOCK";
-                pill-bg: Theme.warn-bg;
-                pill-fg: Theme.warn-fg;
-                y: (parent.height - self.height) / 2;
             }
         }
 

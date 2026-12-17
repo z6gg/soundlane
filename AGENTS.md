@@ -37,8 +37,7 @@ Keep changes scoped to your chat's folder and avoid modifying `core/src/api.rs` 
 ## Using the core
 
 ```rust
-let core = soundlane_core::spawn();          // real core, own thread + tokio runtime
-// let core = soundlane_core::mock::spawn(); // same type, fake data, no network/audio
+let core = soundlane_core::spawn(); // own thread + tokio runtime
 core.send(Command::Host(HostOptions::new(Source::App("spotify.exe".into()), "me")));
 while let Some(ev) = core.recv() { /* or try_recv() / recv_timeout() from a UI tick */ }
 ```
@@ -46,17 +45,12 @@ while let Some(ev) = core.recv() { /* or try_recv() / recv_timeout() from a UI t
 `CoreHandle` is channel-based and thread-agnostic: `send` never blocks, events can be
 polled from a Slint timer or a blocking thread.
 
-### The mock
-`soundlane_core::mock::spawn()` returns the same `CoreHandle`, answers every command with
-plausible dummy events and never touches the network or sound card. Build and demo your
-screen against it first, then change one line to `spawn()`.
-
 ### Flow (no signalling server)
 - host: `Host(opts)` -> `Hosting` -> `NewInvite` -> `InviteReady{code}` -> (send code to friend)
   -> `SubmitAnswer(answer)` -> `PeerJoined`
 - guest: `Join{invite}` -> `AnswerReady{code}` (send back to host) -> `Connected`, then
   `Latency` about once a second
-- permissions: host `Allow/Deny{peer, stream|media}`; guest gets `PermissionChanged`
+- permissions: host `Allow/Deny{peer, media}`; guest gets `PermissionChanged`
 - handoff: host `Handoff(id)` -> that guest gets `HandoffRequested` -> `AcceptHandoff(source)`
   or `DeclineHandoff` -> everyone gets `RoleChanged`, or `HandoffStatus` explains the abort
 - end: `Quit`, or `Ended{reason}` arrives (host left, connection failed...)
@@ -73,7 +67,7 @@ screen against it first, then change one line to `spawn()`.
 - unit tests: invite codes, clock sync, playout buffer, Opus, protocol framing
 - `core/src/e2e.rs`: several real cores in one process over real WebRTC (LAN address), driven
   only via Command/Event, with a synthetic sine source: join, audio flow, permissions,
-  guest streaming, handoff (accepted and declined), room codes, bad codes.
+  handoff (accepted and declined), live source switching, broadcast mute, room codes, bad codes.
   Needs a non-loopback network interface.
 
 When you change `core/`, add or extend a test there; frontends rely on it staying stable.
