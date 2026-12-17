@@ -11,7 +11,7 @@
   </a>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-25252A?style=for-the-badge&labelColor=141416" alt="Platforms: Windows and Linux" />
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-25252A?style=for-the-badge&labelColor=141416" alt="MIT License" />
+    <img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-25252A?style=for-the-badge&labelColor=141416" alt="All Rights Reserved License" />
   </a>
 </p>
 
@@ -118,4 +118,4 @@ cargo fmt -p soundlane-gui -- --check
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules and local dev setup.
 - See [SECURITY.md](SECURITY.md) for SoundLane's encryption model and vulnerability reporting.
 - See [CHANGELOG.md](CHANGELOG.md) for a full history of changes.
-- Released under the [MIT License](LICENSE).
+- Copyright © 2026 **z6gg** — **All Rights Reserved** ([LICENSE](LICENSE)). Source-available for personal, non-commercial use only; republishing, redistribution, and commercial use or sale are prohibited.

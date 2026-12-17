@@ -5,8 +5,6 @@ members = ["core", "gui"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
-repository = "https://github.com/z6gg/soundlane"
 
 # Keep Windows debug artifacts and link times small: line tables for workspace
 # crates (for readable backtraces) and no debug info for third-party deps.

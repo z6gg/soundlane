@@ -1,21 +1,42 @@
-MIT License
+SoundLane — Source-Available License (All Rights Reserved)
 
-Copyright (c) 2026 SoundLane Contributors
+Copyright (c) 2026 z6gg. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software and its associated source code, assets, binaries, and documentation
+(collectively, the "Software") are made publicly viewable on a source-available
+basis only. This is NOT an open-source license.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Permitted Personal Use
+You may:
+- View and study the source code.
+- Download official binaries from the official repository (https://github.com/z6gg/soundlane)
+  or compile the Software from source strictly for your own personal, non-commercial use.
+- Fork the repository on GitHub solely for personal use or to submit pull requests
+  and bug reports back to the official repository.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. Prohibited Actions
+Without prior express written permission from the copyright holder (z6gg), you may NOT:
+- Redistribute, republish, re-upload, mirror, or share the Software (in source or
+  compiled binary form, modified or unmodified) on any website, app store, package
+  registry, or distribution channel.
+- Sell, rent, lease, sublicense, monetize, bundle in a paid product, or use the
+  Software for any commercial purpose.
+- Rebrand, clone, or distribute modified versions or derivative works of the Software.
+- Remove or alter any copyright notices, branding, or this license file.
+
+3. Contributions
+By submitting a pull request, patch, or other contribution to the official repository,
+you grant the copyright holder a perpetual, worldwide, irrevocable, royalty-free
+license to use, modify, and distribute your contribution as part of the Software.
+
+4. Third-Party Dependencies
+This Software builds upon third-party libraries (listed in Cargo.toml / Cargo.lock),
+each of which remains governed by its own respective license.
+
+5. No Warranty
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER
+BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

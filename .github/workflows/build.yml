@@ -138,6 +138,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -149,6 +153,33 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          TAG="${{ github.ref_name }}"
+          awk -v tag="[$TAG]" '
+            $0 ~ "^## " {
+              if (in_sec) exit
+              if (index($0, tag) > 0) { in_sec = 1; next }
+            }
+            in_sec {
+              if ($0 == "---") exit
+              print
+            }
+          ' CHANGELOG.md | sed -e '/./,$!d' > release_notes.md
+
+          if [ ! -s release_notes.md ]; then
+            PREV="$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -n1 || true)"
+            echo "## Changes in $TAG" > release_notes.md
+            echo "" >> release_notes.md
+            if [ -n "$PREV" ]; then
+              git log "${PREV}..${TAG}" --pretty=format:"- %s (%h)" >> release_notes.md
+            else
+              git log -n 20 --pretty=format:"- %s (%h)" >> release_notes.md
+            fi
+            echo "" >> release_notes.md
+          fi
+          cat release_notes.md
+
       - name: Publish numbered release (v* tag)
         run: |
           TAG="${{ github.ref_name }}"
@@ -156,5 +187,5 @@ jobs:
             echo "Release $TAG already exists (e.g. uploaded locally); uploading CI artifacts and refreshed SHA256SUMS.txt"
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --latest --generate-notes
+            gh release create "$TAG" dist/* --latest --title "$TAG" --notes-file release_notes.md
           fi
