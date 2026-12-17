@@ -26,6 +26,7 @@ import {
     MinimizeIcon,
     ChevronUpIcon,
     ChevronDownIcon,
+    SwitchIcon,
 } from "icons.slint";
 
 export struct PeerRow {
@@ -37,6 +38,8 @@ export struct PeerRow {
 
 export component DashboardScreen inherits Rectangle {
     in property <bool> is-host: false;
+    in property <bool> host-monitored: false;
+    in property <bool> broadcast-muted: false;
     in property <string> room-code: "";
     in property <bool> room-locked: false;
     in property <bool> room-code-copied: false;
@@ -66,6 +69,8 @@ export component DashboardScreen inherits Rectangle {
 
     callback toggle-sync-drawer();
     callback volume-changed(int);
+    callback toggle-broadcast-mute();
+    callback open-switch-app();
     callback prev-track();
     callback play-pause();
     callback next-track();
@@ -123,6 +128,18 @@ export component DashboardScreen inherits Rectangle {
                 HorizontalLayout {
                     spacing: 6px;
                     alignment: end;
+
+                    if root.is-host: CircleIconButton {
+                        size: 26px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.open-switch-app(); }
+                        SwitchIcon {
+                            icon-size: 12px;
+                            icon-color: Theme.text-primary;
+                            x: 7px;
+                            y: 7px;
+                        }
+                    }
 
                     if root.is-host: CircleIconButton {
                         size: 26px;
@@ -215,71 +232,88 @@ export component DashboardScreen inherits Rectangle {
                         alignment: space-between;
                         spacing: 10px;
 
-                        HorizontalLayout {
+                        // Clickable on Host to switch active app live
+                        Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            spacing: 10px;
-                            alignment: stretch;
+                            border-radius: 10px;
+                            background: root.is-host && app-switch-ta.has-hover ? Theme.bg-input : transparent;
+                            animate background { duration: 150ms; easing: ease-out-quad; }
 
-                            if root.has-track-art: Rectangle {
-                                width: 38px;
-                                height: 38px;
-                                border-radius: 9px;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                clip: true;
-                                y: (parent.height - self.height) / 2;
-
-                                Image {
-                                    width: 100%;
-                                    height: 100%;
-                                    source: root.track-art;
-                                    image-fit: cover;
-                                }
+                            app-switch-ta := TouchArea {
+                                enabled: root.is-host;
+                                mouse-cursor: root.is-host ? pointer : default;
+                                clicked => { root.open-switch-app(); }
                             }
 
-                            if !root.has-track-art: AppLogo {
-                                kind: root.active-app-kind;
-                                size: 32px;
-                                y: (parent.height - self.height) / 2;
-                            }
+                            HorizontalLayout {
+                                padding-left: 2px;
+                                padding-right: 4px;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+                                spacing: 10px;
+                                alignment: stretch;
 
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                alignment: center;
-                                spacing: 2px;
+                                if root.has-track-art: Rectangle {
+                                    width: 38px;
+                                    height: 38px;
+                                    border-radius: 9px;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    clip: true;
+                                    y: (parent.height - self.height) / 2;
 
-                                Text {
-                                    text: root.track-title != "" ? root.track-title : root.active-app-name;
-                                    font-size: 13px;
-                                    font-weight: 600;
-                                    color: Theme.text-primary;
-                                    overflow: elide;
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 5px;
-                                    alignment: stretch;
-                                    Rectangle {
-                                        width: 5px;
-                                        height: 5px;
-                                        border-radius: 2.5px;
-                                        y: (parent.height - self.height) / 2;
-                                        background: Theme.neon;
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: root.track-art;
+                                        image-fit: cover;
                                     }
+                                }
+
+                                if !root.has-track-art: AppLogo {
+                                    kind: root.active-app-kind;
+                                    size: 32px;
+                                    y: (parent.height - self.height) / 2;
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    spacing: 2px;
+
                                     Text {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        text: root.track-artist != ""
-                                            ? (root.track-artist + " · " + root.active-app-name)
-                                            : root.track-title != ""
-                                                ? root.active-app-name
-                                                : "Live";
-                                        font-size: 11px;
-                                        font-weight: 500;
-                                        color: Theme.text-muted;
+                                        text: root.track-title != "" ? root.track-title : root.active-app-name;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
                                         overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        alignment: stretch;
+                                        Rectangle {
+                                            width: 5px;
+                                            height: 5px;
+                                            border-radius: 2.5px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: root.is-host && root.broadcast-muted ? Theme.danger : Theme.neon;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: root.track-artist != ""
+                                                ? (root.track-artist + " · " + root.active-app-name)
+                                                : root.track-title != ""
+                                                    ? root.active-app-name
+                                                    : "Live";
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            color: Theme.text-muted;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
                             }
@@ -331,7 +365,9 @@ export component DashboardScreen inherits Rectangle {
                         }
                     }
 
-                    // Row 2: Unified Interactive Sound-Reactive Volume Waveform (no separate slider needed!)
+                    // Row 2: Sound-Reactive Waveform
+                    // - Guest (or Host with Monitor ON): interactive volume waveform (click/drag 0-100%)
+                    // - Host (Monitor OFF): pure 100% neon live beat visualizer + quick Mute Broadcast toggle
                     Rectangle {
                         height: 44px;
                         border-radius: 12px;
@@ -343,36 +379,52 @@ export component DashboardScreen inherits Rectangle {
                             spacing: 8px;
                             alignment: stretch;
 
-                            // Click speaker icon to quick-mute / restore 100%
+                            // Click speaker icon: volume mute/restore (volume mode) or Mute Broadcast (host visualizer mode)
                             Rectangle {
                                 width: 18px;
                                 background: transparent;
                                 TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
-                                        root.volume-changed(root.volume > 0 ? 0 : 100);
+                                        if (!root.is-host || root.host-monitored) {
+                                            root.volume-changed(root.volume > 0 ? 0 : 100);
+                                        } else {
+                                            root.toggle-broadcast-mute();
+                                        }
                                     }
                                 }
-                                if root.volume > 0: VolumeIcon {
+                                if (!root.is-host || root.host-monitored) && root.volume > 0: VolumeIcon {
                                     icon-size: 14px;
                                     icon-color: Theme.text-secondary;
                                     x: 2px;
                                     y: (parent.height - self.height) / 2;
                                 }
-                                if root.volume == 0: VolumeMuteIcon {
+                                if (!root.is-host || root.host-monitored) && root.volume == 0: VolumeMuteIcon {
                                     icon-size: 14px;
                                     icon-color: Theme.text-muted;
                                     x: 2px;
                                     y: (parent.height - self.height) / 2;
                                 }
+                                if root.is-host && !root.host-monitored && !root.broadcast-muted: VolumeIcon {
+                                    icon-size: 14px;
+                                    icon-color: Theme.text-secondary;
+                                    x: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                if root.is-host && !root.host-monitored && root.broadcast-muted: VolumeMuteIcon {
+                                    icon-size: 14px;
+                                    icon-color: Theme.danger;
+                                    x: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                }
                             }
 
-                            // 20 bold audio-reactive bars — drag or click directly across them to control volume!
+                            // 20 bold audio-reactive bars
                             wave-track := Rectangle {
                                 horizontal-stretch: 1;
                                 background: transparent;
 
-                                TouchArea {
+                                if !root.is-host || root.host-monitored: TouchArea {
                                     mouse-cursor: pointer;
                                     pointer-event(ev) => {
                                         if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
@@ -391,7 +443,9 @@ export component DashboardScreen inherits Rectangle {
                                     alignment: space-between;
 
                                     for amp[idx] in root.wave-bars: Rectangle {
-                                        property <bool> bar-on: root.volume > idx * 5;
+                                        property <bool> bar-on: (!root.is-host || root.host-monitored)
+                                            ? (root.volume > idx * 5)
+                                            : !root.broadcast-muted;
                                         width: 6px;
                                         height: bar-on
                                             ? clamp((7.0 + amp * 25.0) * 1px, 7px, 32px)
@@ -406,12 +460,22 @@ export component DashboardScreen inherits Rectangle {
                                 }
                             }
 
-                            Text {
+                            if !root.is-host || root.host-monitored: Text {
                                 width: 32px;
                                 text: root.volume + "%";
                                 font-size: 11px;
                                 font-weight: 600;
                                 color: Theme.text-secondary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+
+                            if root.is-host && !root.host-monitored: Text {
+                                width: 36px;
+                                text: root.broadcast-muted ? "Muted" : "Live";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: root.broadcast-muted ? Theme.danger-text : Theme.text-muted;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                             }

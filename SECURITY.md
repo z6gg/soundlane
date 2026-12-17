@@ -19,6 +19,6 @@ If you discover a security vulnerability in SoundLane, **please do not open a pu
 Instead, report it privately using **GitHub Private Vulnerability Reporting** (`Security` → `Advisories` → `Report a vulnerability` on this repository). If private reporting is unavailable, open a minimal issue asking for a private contact channel without disclosing exploit details.
 
 Please include:
-- A clear description of the issue and affected component (`core`, `gui`, `cli`, or signalling).
+- A clear description of the issue and affected component (`core`, `gui`, signalling, or updater).
 - Steps to reproduce or a minimal proof of concept.
 - Potential impact and any suggested remediation.

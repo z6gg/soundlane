@@ -9,9 +9,29 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ## [Unreleased]
 
-> Active work currently in the working tree across the backend and GUI tracks (not yet committed).
+---
 
-### Added
+## Committed History (`main`)
+
+### 2026-12-17 — Self-Update Engine, Live Source Switching, Broadcast Mute & CLI Removal
+#### Added
+- **Core — GitHub Releases Self-Update Engine (`core/src/update.rs`, `core/src/api.rs`):**
+  - Added `Command::CheckForUpdates`, `Command::InstallUpdate`, `Event::Update`, `UpdateInfo`, and `UpdateStatus` to `core/src/api.rs`, supporting both rolling `latest` builds (`0.1.0-<sha>`) and numbered `v*` semver releases.
+  - Implemented streaming download with progress updates, SHA-256 verification against `SHA256SUMS.txt`, executable magic-byte checks (`MZ` / `\x7fELF`), safe Windows `.old` binary swap with rollback/startup cleanup, and atomic Unix replacement.
+- **Core — Live Source Switching & Host Broadcast Mute (`core/src/api.rs`, `core/src/host.rs`, `core/src/guest.rs`, `core/src/protocol.rs`):**
+  - Added `Command::SwitchSource(Source)`, `Event::SourceChanged { app }`, `Command::SetBroadcastMuted(bool)`, and `Event::BroadcastMuted(bool)` so hosts can switch apps or mute outgoing audio mid-session without closing the room or dropping peers.
+- **GUI — In-App Updater & Live Host Controls (`gui/`):**
+  - Wired automatic startup update checks (`--no-update-check` to skip), manual check/install/restart controls, and download progress UI into the Welcome screen and app state.
+  - Added live app-switching modal and host broadcast mute toggle on the Dashboard.
+- **CI/CD (`.github/workflows/build.yml`):**
+  - Added `SHA256SUMS.txt` checksum manifest generation to the `release` job for updater integrity verification.
+  - Dropped `soundlane-cli` release binary steps and streamlined release builds to `soundlane-gui` (Windows & Linux).
+
+#### Removed
+- **CLI (`cli/`):** Removed the terminal CLI crate (`soundlane-cli`) and updated workspace docs (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`) accordingly.
+
+### 2026-12-17 — Slint Desktop App, Encrypted Room Codes & Public Repo Polish (`f8cba79`..`61ea6a5`)
+#### Added
 - **Core — Short Room Codes & Signalling (`core/src/signal.rs`):**
   - Added encrypted, one-step short room codes (`XXX-XXX`, e.g. `K7M-4QP`) backed by a pluggable `SignalBroker` trait using `ntfy.sh` (`DEFAULT_SIGNAL`) over HTTPS by default, with ChaCha20-Poly1305 AEAD payload encryption, hashed topics, and `X-Cache: no`.
   - Added `NetOptions.signal`, `Command::SetRoomLocked(bool)`, `Command::RegenerateRoomCode`, and `Event::RoomCode { code, locked }` to `core/src/api.rs`.
@@ -26,30 +46,24 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
   - Added `soundlane-gui` crate to the workspace (`Cargo.toml`) using Slint for Windows and Linux, strictly separated from networking/audio logic via `soundlane-core`.
   - Implemented Welcome, Host Setup, Join Setup, Exchange, Dashboard (Now Playing with album art, 20-bar audio-reactive waveform, short room code controls, peer media permissions, sync drawer), and Session Ended screens (`gui/ui/`), app icon set, custom fonts, and local JSON settings persistence (`gui/src/config.rs`).
   - Embedded the custom SoundLane application icon into the compiled Windows executable (`winresource` + `gui/ui/assets/icon.ico`) and desktop window (`gui/ui/assets/icon.png`).
-  - Added CLI flags (`--mock`, `--name`, `--stun`, `--no-stun`, `--version`) and `gui/README.md`.
+  - Added CLI flags (`--mock`, `--name`, `--stun`, `--no-stun`, `--signal`, `--no-signal`, `--version`) and `gui/README.md`.
 - **Public Repo Readiness (`README.md`, `LICENSE`, `assets/`):**
   - Added public `README.md` with custom Remotion-rendered hero banner, looping animated product showcase GIF, and P2P architecture diagram in `assets/`.
-  - Added MIT `LICENSE` and ignored local `.serena/` directory in `.gitignore`.
-- **CLI — Short Room Code Support:**
-  - Wired short room code display, lock/unlock, regeneration, and signalling options into `cli/`.
+  - Added MIT `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `.gitattributes`, and ignored local `.serena/` directory in `.gitignore`.
 - **CI/CD (`.github/workflows/build.yml`):**
   - Added Windows format, clippy, and release build steps for `soundlane-gui` (`soundlane-gui-windows-x64.exe`).
   - Added a `build-linux` job on `ubuntu-latest` to test, lint, and build `soundlane-gui-linux-x64`, publishing Windows and Linux artifacts to releases.
-  - Optimized CI with `paths-ignore` for docs/assets, `concurrency` cancellation, `CARGO_INCREMENTAL: 0`, `cache-on-failure: true`, fail-fast `rustfmt`, combined parallel Windows release builds, PR release-build skipping, and scoped `SOUNDLANE_VERSION` stamping.
+  - Optimized CI with `paths-ignore` for docs/assets, `concurrency` cancellation, `CARGO_INCREMENTAL: 0`, `cache-on-failure: true`, fail-fast `rustfmt`, PR release-build skipping, and scoped `SOUNDLANE_VERSION` stamping.
 
-### Changed
+#### Changed
 - **Repo Docs, Lints & Build Profile:**
   - Renamed `CLAUDE.md` to `AGENTS.md` and added multi-chat ownership guidelines.
   - Configured `[profile.dev]` (`debug = "line-tables-only"`), `[profile.dev.package."*"]` (`debug = false`), and `[profile.release]` (`strip = true`) in `Cargo.toml` to keep `target/` disk usage, Windows link times, and release binaries small.
   - Fixed 15 clippy warnings in `soundlane-core` (including 3 `await_holding_lock` hazards in `host.rs` and `guest.rs`) and upgraded Windows CI to enforce `cargo clippy --workspace --all-targets --no-deps -- -D warnings`.
 
-### Removed
+#### Removed
 - **Chat Feature (`core/`, `cli/`, `gui/`):** Removed `Command::SendChat`, `Event::ChatMessage`, chat relay/wire helpers, CLI chat commands, and unused GUI event match arm.
 - **TUI (`tui/`):** Removed the Ratatui TUI frontend (`soundlane-tui`) from the workspace and CI workflow (shelved for now; remains recoverable from git history if revisited later).
-
----
-
-## Committed History (`main`)
 
 ### 2026-11-30 — Media Track Controls (`c3addec`)
 #### Added

@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { SoundLaneLogo } from "brand.slint";
 import { AppLogo } from "app_icons.slint";
 import { FramelessTopBar, TextInputBox, StatusPill } from "components.slint";
-import { RadioIcon, HeadphonesIcon, ChevronRightIcon } from "icons.slint";
+import { RadioIcon, HeadphonesIcon, ChevronRightIcon, RefreshIcon } from "icons.slint";
 
 component RoleActionCard inherits Rectangle {
     in property <string> title;
@@ -86,10 +86,18 @@ component RoleActionCard inherits Rectangle {
 export component WelcomeScreen inherits Rectangle {
     in-out property <string> display-name;
     in property <bool> mock-mode: false;
+    in property <string> app-version: "";
+    // 0=Idle, 1=Checking, 2=Available, 3=Downloading, 4=Installing, 5=ReadyToRestart, 6=Failed
+    in property <int> update-state: 0;
+    in property <string> update-label: "";
+    in property <int> update-progress: 0;
 
     callback name-edited(string);
     callback open-host();
     callback open-join();
+    callback check-updates();
+    callback install-update();
+    callback restart-app();
     callback minimize();
     callback close();
 
@@ -183,14 +191,111 @@ export component WelcomeScreen inherits Rectangle {
 
                     RoleActionCard {
                         title: "Join a Room";
-                        subtitle: "Listen with an invite code";
+                        subtitle: "Enter a room code or invite";
                         accent: false;
                         clicked => { root.open-join(); }
                     }
                 }
             }
 
-            // Supported music apps strip
+            // Update banner (visible when an update is available, downloading, installing, or ready)
+            if root.update-state >= 2 && root.update-state <= 5: Rectangle {
+                border-radius: 13px;
+                border-width: 1px;
+                border-color: Theme.border-accent;
+                background: Theme.bg-tint-accent;
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 9px;
+                    padding-bottom: 9px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+
+                            Text {
+                                text: root.update-state == 2
+                                    ? "Update available"
+                                    : root.update-state == 3
+                                        ? "Downloading update... " + root.update-progress + "%"
+                                        : root.update-state == 4
+                                            ? "Installing update..."
+                                            : "Update installed";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+
+                            if root.update-label != "": Text {
+                                text: root.update-label;
+                                font-size: 10px;
+                                font-weight: 500;
+                                color: Theme.text-secondary;
+                                overflow: elide;
+                            }
+                        }
+
+                        if root.update-state == 2 || root.update-state == 5: Rectangle {
+                            height: 28px;
+                            min-width: 72px;
+                            border-radius: 9px;
+                            y: (parent.height - self.height) / 2;
+                            background: upd-ta.pressed ? Theme.neon-pressed
+                                : upd-ta.has-hover ? Theme.neon-hover : Theme.neon;
+
+                            upd-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (root.update-state == 2) {
+                                        root.install-update();
+                                    } else {
+                                        root.restart-app();
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                alignment: center;
+                                Text {
+                                    text: root.update-state == 2 ? "Update" : "Restart";
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.on-neon;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.update-state == 3 || root.update-state == 4: Rectangle {
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.border;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            height: 100%;
+                            width: parent.width * clamp(root.update-progress, 0, 100) / 100;
+                            border-radius: 2px;
+                            background: Theme.neon;
+                            animate width { duration: 120ms; }
+                        }
+                    }
+                }
+            }
+
+            // Supported music apps strip + subtle version / update check footer
             VerticalLayout {
                 spacing: 8px;
                 alignment: center;
@@ -226,6 +331,56 @@ export component WelcomeScreen inherits Rectangle {
                             AppLogo { kind: "soundcloud"; size: 22px; }
                             AppLogo { kind: "anghami"; size: 22px; }
                             AppLogo { kind: "deezer"; size: 22px; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+
+                    Text {
+                        text: "v" + root.app-version;
+                        font-size: 10px;
+                        font-weight: 500;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "·";
+                        font-size: 10px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        height: 18px;
+                        background: transparent;
+
+                        chk-ta := TouchArea {
+                            enabled: root.update-state != 1 && root.update-state != 3 && root.update-state != 4;
+                            mouse-cursor: pointer;
+                            clicked => { root.check-updates(); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: center;
+
+                            RefreshIcon {
+                                icon-size: 10px;
+                                icon-color: chk-ta.has-hover ? Theme.text-primary : Theme.text-muted;
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            Text {
+                                text: root.update-state == 1 ? "Checking..." : "Check updates";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: chk-ta.has-hover ? Theme.text-primary : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }

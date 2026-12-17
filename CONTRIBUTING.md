@@ -4,18 +4,17 @@ Thanks for your interest in contributing to **SoundLane**!
 
 ## Architecture Rules
 
-SoundLane is organized as a Rust workspace with three crates:
+SoundLane is organized as a Rust workspace with two crates:
 
 ```text
 soundlane/
-├─ core/   soundlane-core — WebRTC, encrypted signalling, audio capture, Opus, sync, media metadata
-├─ gui/    soundlane-gui  — Cross-platform desktop app built with Slint (Windows & Linux)
-└─ cli/    soundlane-cli  — Minimal terminal client & diagnostic harness
+├─ core/   soundlane-core — WebRTC, encrypted signalling, audio capture, Opus, sync, media metadata, self-update
+└─ gui/    soundlane-gui  — Cross-platform desktop app built with Slint (Windows & Linux)
 ```
 
 Please keep these boundaries in mind when making changes:
 
-1. **Frontends never contain networking or audio logic.** `gui/` and `cli/` depend only on `soundlane-core`, sending `Command`s and reacting to `Event`s over `CoreHandle`.
+1. **Frontends never contain networking or audio logic.** `gui/` depends only on `soundlane-core`, sending `Command`s and reacting to `Event`s over `CoreHandle`.
 2. **Core API stability (`core/src/api.rs`).** Adding new `Command`/`Event` variants is fine; renaming, removing, or changing semantics of existing variants is a breaking change and should be called out clearly in your PR.
 3. **Wire compatibility (`core/src/protocol.rs`, `core/src/code.rs`).** Avoid breaking existing manual `O-`/`A-` invite codes or WebRTC data-channel frames unless strictly necessary.
 

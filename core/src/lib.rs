@@ -25,6 +25,7 @@ pub mod protocol;
 mod rtc;
 pub mod signal;
 pub mod sync;
+pub mod update;
 
 #[cfg(test)]
 mod e2e;
@@ -201,6 +202,29 @@ fn retire(old: RoleState) {
 async fn dispatch(cmd: Command, role: &mut RoleState, ev: &Emitter, int_tx: &mpsc::UnboundedSender<Internal>) {
     match cmd {
         Command::ListApps => ev.emit(Event::Apps(capture::list_apps())),
+        Command::CheckForUpdates => {
+            let ev = ev.clone();
+            ev.emit(Event::Update(UpdateStatus::Checking));
+            tokio::spawn(async move {
+                match update::check_for_updates().await {
+                    Ok(status) => ev.emit(Event::Update(status)),
+                    Err(e) => ev.emit(Event::Update(UpdateStatus::Failed(e.to_string()))),
+                }
+            });
+        }
+        Command::InstallUpdate(info) => {
+            let ev = ev.clone();
+            tokio::spawn(async move {
+                let ev_progress = ev.clone();
+                if let Err(e) = update::install_update(&info, move |st| {
+                    ev_progress.emit(Event::Update(st));
+                })
+                .await
+                {
+                    ev.emit(Event::Update(UpdateStatus::Failed(e.to_string())));
+                }
+            });
+        }
         Command::Host(opts) => {
             if !matches!(role, RoleState::Idle) {
                 return ev.error("a session is already running".into());

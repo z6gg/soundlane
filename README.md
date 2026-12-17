@@ -40,7 +40,7 @@ Most listening-party tools force everyone onto the same streaming subscription, 
 - **Sub-Millisecond Clock Sync** — Continuous min-RTT clock estimation and a micro-resampling playout buffer lock every guest to the host's timeline (`< 1 ms` drift), plus per-listener `±trim` for Bluetooth headphones.
 - **One-Step Encrypted Room Codes** — Hosts automatically get a short, reusable room code (e.g. `K7M-4QP`) with lock/unlock and regeneration. Signalling payloads are **ChaCha20-Poly1305** encrypted over hashed topics (`ntfy.sh` with `X-Cache: no`), with full offline manual `O-` / `A-` invite fallback.
 - **Shared Listening Controls** — Live **Now Playing** track title, artist, and album art synced to all guests (Windows SMTC / Linux MPRIS), real-time audio-reactive waveform deck, per-guest media control permissions (`Prev` / `Play-Pause` / `Next`), guest streaming permissions, and seamless **host handoff**.
-- **Native Cross-Platform Desktop App** — Lightweight, frameless **Slint** desktop UI (`Windows` & `Linux`, system dark/light theme) plus a terminal CLI.
+- **Native Cross-Platform Desktop App** — Lightweight, frameless **Slint** desktop UI (`Windows` & `Linux`, system dark/light theme) with built-in update checking and one-click self-updating.
 
 ---
 
@@ -60,7 +60,6 @@ Grab the latest automatic build for **Windows (`x64`)** or **Linux (`x64`)** fro
 
 - **Windows GUI:** `soundlane-gui-windows-x64.exe`
 - **Linux GUI:** `soundlane-gui-linux-x64`
-- **Windows CLI:** `soundlane-windows-x64.exe`
 
 > **Linux runtime requirements:** Ensure `pactl` and `parec` (PulseAudio or `pipewire-pulse`) are installed for per-app capture, and optionally `playerctl` for media controls & Now Playing metadata.
 
@@ -86,15 +85,6 @@ cargo run --release -p soundlane-gui
 cargo run -p soundlane-gui -- --mock
 ```
 
-#### Run the Terminal CLI (Optional)
-```bash
-# Host a room
-cargo run --release -p soundlane-cli -- host
-
-# Join a room
-cargo run --release -p soundlane-cli -- join
-```
-
 ---
 
 ## Workspace Architecture
@@ -104,9 +94,8 @@ SoundLane strictly separates networking and audio from UI frontends:
 ```text
 soundlane/
 ├─ core/    soundlane-core — WebRTC, encrypted signalling, WASAPI/PipeWire capture,
-│           Opus codec, clock-synced playout, SMTC/MPRIS Now Playing, permissions, handoff
-├─ gui/     soundlane-gui  — Cross-platform Slint desktop app (Windows & Linux)
-└─ cli/     soundlane-cli  — Minimal terminal client & diagnostic harness
+│           Opus codec, clock-synced playout, SMTC/MPRIS Now Playing, permissions, handoff, self-update
+└─ gui/     soundlane-gui  — Cross-platform Slint desktop app (Windows & Linux)
 ```
 
 Frontends never depend on `webrtc`, `cpal`, `opus`, or `wasapi` — they communicate exclusively with `soundlane-core` over typed `Command` / `Event` channels (`CoreHandle`).

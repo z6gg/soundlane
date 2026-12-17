@@ -103,6 +103,11 @@ pub fn relay_from(from: u32, msg: Value) -> String {
     json!({"t": "relay", "from": from, "msg": msg}).to_string()
 }
 
+/// host -> guests: `{"t":"app","app":"..."}` when the host switches source live.
+pub fn app_msg(app: &str) -> String {
+    json!({"t": "app", "app": app}).to_string()
+}
+
 /// host -> guests: `{"t":"track","title":"...","artist":"...","art":"<base64>"}`
 /// (empty title+artist clears the track display).
 pub fn track_msg(track: Option<&TrackInfo>) -> String {
@@ -183,5 +188,10 @@ mod tests {
         let empty_raw = track_msg(None);
         let empty_val: Value = serde_json::from_str(&empty_raw).unwrap();
         assert_eq!(parse_track_msg(&empty_val), None);
+
+        let a_raw = app_msg("firefox.exe");
+        let a_val: Value = serde_json::from_str(&a_raw).unwrap();
+        assert_eq!(a_val.get("t").and_then(|v| v.as_str()), Some("app"));
+        assert_eq!(a_val.get("app").and_then(|v| v.as_str()), Some("firefox.exe"));
     }
 }

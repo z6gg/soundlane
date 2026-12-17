@@ -6,19 +6,16 @@ WebRTC data channels and the "signalling" is one short code pasted each way.
 
 ```
 soundlane/
-├─ core/   library: WebRTC, signalling, audio capture, Opus, sync, invites, handoff        (Rust)
-├─ cli/    terminal client, 1:1 port of the original Python prototype                     (Rust)
-└─ gui/    cross-platform desktop app built with Slint (Windows & Linux)                  (Rust)
+├─ core/   library: WebRTC, signalling, audio capture, Opus, sync, invites, handoff, update (Rust)
+└─ gui/    cross-platform desktop app built with Slint (Windows & Linux)                    (Rust)
 ```
 
-*(A `tui/` crate previously existed in git history and has been removed/shelved for now; do not reference or build `soundlane-tui`.)*
-
-The original Python prototype was the behaviour reference for the CLI.
+*(Both `tui/` and `cli/` crates previously existed in git history and have been removed; do not reference or build `soundlane-tui` or `soundlane-cli`.)*
 
 ## Multi-Chat Coordination
 
 Active development is split across three chats:
-- **Back-end chat:** owns `core/` and `cli/` (and `docs/` backend specs).
+- **Back-end chat:** owns `core/` (and `docs/` backend specs).
 - **GUI chat:** owns `gui/`.
 - **General chat:** owns repo-wide overview, `Cargo.toml` workspace config, `.github/workflows/`, `AGENTS.md`, `CHANGELOG.md`, and cross-track coordination.
 
@@ -27,8 +24,8 @@ Keep changes scoped to your chat's folder and avoid modifying `core/src/api.rs` 
 ## Hard rules
 
 1. **Frontends never contain networking or audio logic.** No `webrtc`, `cpal`, `opus`,
-   `wasapi` dependency in `cli/` or `gui/`. They depend on `soundlane-core` only,
-   send `Command`s and react to `Event`s.
+   `wasapi` dependency in `gui/`. It depends on `soundlane-core` only,
+   sends `Command`s and reacts to `Event`s.
 2. The API is `core/src/api.rs` (+ `CoreHandle` in `core/src/lib.rs`). It is frozen:
    adding a variant/field is fine, renaming/removing/changing meaning is a breaking change
    that needs a PR reviewed by every frontend owner.
@@ -82,5 +79,5 @@ screen against it first, then change one line to `spawn()`.
 When you change `core/`, add or extend a test there; frontends rely on it staying stable.
 
 ## Build
-`cargo build --release -p soundlane-cli` -> `target/release/soundlane(.exe)`.
+`cargo build --release -p soundlane-gui` -> `target/release/soundlane-gui(.exe)`.
 Needs a C toolchain + CMake (libopus is built from source).

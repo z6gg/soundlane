@@ -444,3 +444,36 @@ fn room_code_lock_unlock_regenerate_and_invalid_retry() {
     host.send(Command::Quit);
     wait_for(&guest, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
 }
+
+#[test]
+fn host_live_switch_source_and_broadcast_mute() {
+    let host = start_host("dj");
+    let (guest, _) = connect(&host, "listener");
+
+    // Broadcast mute & unmute
+    host.send(Command::SetBroadcastMuted(true));
+    wait_for(&host, 5, |e| matches!(e, Event::BroadcastMuted(true)).then_some(()));
+    host.send(Command::SetBroadcastMuted(false));
+    wait_for(&host, 5, |e| matches!(e, Event::BroadcastMuted(false)).then_some(()));
+
+    // Live source switch notifies both host and connected guest without dropping session
+    host.send(Command::SwitchSource(Source::App("@sine".into())));
+    wait_for(&host, 10, |e| matches!(e, Event::SourceChanged { app } if app.starts_with("sine")).then_some(()));
+    wait_for(&guest, 10, |e| matches!(e, Event::SourceChanged { app } if app.starts_with("sine")).then_some(()));
+
+    // Audio continues flowing after the live switch
+    std::thread::sleep(Duration::from_millis(600));
+    guest.send(Command::Status);
+    let frames = wait_for(&guest, 5, |e| match e {
+        Event::Latency(l) => Some(l.frames),
+        _ => None,
+    });
+    assert!(frames > 5, "expected audio frames after switch, got {frames}");
+
+    // Failed switch emits an error without tearing down the room
+    host.send(Command::SwitchSource(Source::App("definitely-not-a-running-app-xyz".into())));
+    wait_for(&host, 5, |e| matches!(e, Event::Error(_)).then_some(()));
+
+    host.send(Command::Quit);
+    wait_for(&guest, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
+}

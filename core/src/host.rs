@@ -4,7 +4,7 @@
 
 use crate::api::*;
 use crate::audio::{start_output, OpusDec, OpusEnc, StreamHandle};
-use crate::capture::{Capture, FRAME_SAMPLES};
+use crate::capture::{resolve_source, Capture, FRAME_SAMPLES};
 use crate::code::{diagnose, pack_code, unpack_code};
 use crate::guest::Guest;
 use crate::media::{current_track, media_control, MediaAction};
@@ -17,7 +17,7 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -80,7 +80,9 @@ const BROKER_PEER_TTL: Duration = Duration::from_secs(45);
 
 pub struct Host {
     pub opts: HostOptions,
-    cap: Arc<dyn Capture>,
+    cap: Mutex<Arc<dyn Capture>>,
+    cap_gen: AtomicU64,
+    broadcast_muted: AtomicBool,
     ev: Emitter,
     int: mpsc::UnboundedSender<Internal>,
     peers: Mutex<HashMap<u32, Arc<Peer>>>,
@@ -110,7 +112,9 @@ impl Host {
     ) -> Arc<Self> {
         Arc::new(Self {
             opts,
-            cap,
+            cap: Mutex::new(cap),
+            cap_gen: AtomicU64::new(0),
+            broadcast_muted: AtomicBool::new(false),
             ev,
             int,
             peers: Mutex::new(HashMap::new()),
@@ -158,48 +162,82 @@ impl Host {
                     }
                 };
                 let mut next_idx: i64 = 0;
+                let silence_i16 = vec![0i16; FRAME_SAMPLES];
+                let silence_f32 = vec![0.0f32; FRAME_SAMPLES];
                 while !me.stopping.load(Ordering::Relaxed) {
-                    let Some(raw) = me.cap.read() else { break };
-                    if raw.len() != FRAME_SAMPLES {
-                        break;
-                    }
-                    let expected = ((now() - me.t0) / FRAME_DUR) as i64;
-                    let diff = next_idx - expected;
-                    if diff > 3 {
-                        continue; // source clock running fast / start-up burst: drop
-                    }
-                    if diff < -5 {
-                        next_idx = expected; // stall: jump the timeline forward (gap = silence)
-                    }
-                    let idx = next_idx as u32;
-                    next_idx += 1;
-                    if idx.is_multiple_of(2) {
-                        let mut sum_sq = 0.0_f64;
-                        let mut peak = 0.0_f32;
-                        let mut count = 0_usize;
-                        for &s in raw.iter().step_by(4) {
-                            let v = (s as f32 / 32768.0).abs();
-                            if v > peak {
-                                peak = v;
+                    let my_gen = me.cap_gen.load(Ordering::SeqCst);
+                    let cap = me.cap.lock().clone();
+                    let mut switched = false;
+                    while !me.stopping.load(Ordering::Relaxed) {
+                        let Some(raw) = cap.read() else {
+                            switched = me.cap_gen.load(Ordering::SeqCst) != my_gen;
+                            break;
+                        };
+                        if me.cap_gen.load(Ordering::SeqCst) != my_gen {
+                            switched = true;
+                            break;
+                        }
+                        if raw.len() != FRAME_SAMPLES {
+                            break;
+                        }
+                        let expected = ((now() - me.t0) / FRAME_DUR) as i64;
+                        let diff = next_idx - expected;
+                        if diff > 3 {
+                            continue; // source clock running fast / start-up burst: drop
+                        }
+                        if diff < -5 {
+                            next_idx = expected; // stall: jump the timeline forward (gap = silence)
+                        }
+                        let idx = next_idx as u32;
+                        next_idx += 1;
+                        let muted = me.broadcast_muted.load(Ordering::Relaxed);
+                        if muted {
+                            if idx.is_multiple_of(2) {
+                                me.ev.emit(Event::AudioLevel(0.0));
                             }
-                            sum_sq += (v as f64) * (v as f64);
-                            count += 1;
+                            if me.player_on.load(Ordering::Relaxed) {
+                                me.player.add(idx, &silence_f32);
+                            }
+                            match enc.encode(&silence_i16) {
+                                Ok(pkt) => {
+                                    let _ = tx.send((idx, pkt));
+                                }
+                                Err(_) => continue,
+                            }
+                        } else {
+                            if idx.is_multiple_of(2) {
+                                let mut sum_sq = 0.0_f64;
+                                let mut peak = 0.0_f32;
+                                let mut count = 0_usize;
+                                for &s in raw.iter().step_by(4) {
+                                    let v = (s as f32 / 32768.0).abs();
+                                    if v > peak {
+                                        peak = v;
+                                    }
+                                    sum_sq += (v as f64) * (v as f64);
+                                    count += 1;
+                                }
+                                let rms = (sum_sq / count.max(1) as f64).sqrt() as f32;
+                                // Blend RMS body + transient peak without flat-clipping loud music
+                                let level = (rms * 1.85 + peak * 0.35).clamp(0.0, 1.0);
+                                me.ev.emit(Event::AudioLevel(level));
+                            }
+                            if me.player_on.load(Ordering::Relaxed) {
+                                let pcm: Vec<f32> = raw.iter().map(|s| *s as f32 / 32768.0).collect();
+                                me.player.add(idx, &pcm);
+                            }
+                            match enc.encode(&raw) {
+                                Ok(pkt) => {
+                                    let _ = tx.send((idx, pkt));
+                                }
+                                Err(_) => continue,
+                            }
                         }
-                        let rms = (sum_sq / count.max(1) as f64).sqrt() as f32;
-                        // Blend RMS body + transient peak without flat-clipping loud music
-                        let level = (rms * 1.85 + peak * 0.35).clamp(0.0, 1.0);
-                        me.ev.emit(Event::AudioLevel(level));
                     }
-                    if me.player_on.load(Ordering::Relaxed) {
-                        let pcm: Vec<f32> = raw.iter().map(|s| *s as f32 / 32768.0).collect();
-                        me.player.add(idx, &pcm);
+                    if switched {
+                        continue;
                     }
-                    match enc.encode(&raw) {
-                        Ok(pkt) => {
-                            let _ = tx.send((idx, pkt));
-                        }
-                        Err(_) => continue,
-                    }
+                    break;
                 }
                 if !me.stopping.load(Ordering::Relaxed) {
                     me.ev.error("audio source ended".into());
@@ -266,7 +304,7 @@ impl Host {
             ctl.on_open(Box::new(move || {
                 let (me, p) = (me.clone(), p.clone());
                 Box::pin(async move {
-                    send_text(&p.ctl, hello(me.t0, me.delay, &me.cap.label())).await;
+                    send_text(&p.ctl, hello(me.t0, me.delay, &me.cap_label())).await;
                     p.ready.send_replace(true);
                 })
             }));
@@ -444,8 +482,9 @@ impl Host {
 
     // ---- lifecycle ---------------------------------------------------------------------
     pub fn start(self: &Arc<Self>) -> Result<()> {
-        self.cap.start()?;
-        let local = self.cap.audible_locally();
+        let cap = self.cap.lock().clone();
+        cap.start()?;
+        let local = cap.audible_locally();
         let o = &self.opts;
         let monitor = !(o.mute_host || o.direct) && (o.monitor || !local);
         let note = if local && !monitor {
@@ -459,7 +498,7 @@ impl Host {
         self.spawn_capture(tokio::runtime::Handle::current());
         self.spawn_track_poller();
         self.ev.emit(Event::Hosting {
-            app: self.cap.label(),
+            app: cap.label(),
             delay_ms: (self.delay * 1000.0) as u32,
             monitored: monitor,
             note,
@@ -476,17 +515,25 @@ impl Host {
     /// Periodically poll OS media metadata (Windows SMTC / Linux playerctl) for the hosted app,
     /// emit `Event::NowPlaying` locally, and relay changes to all connected guests.
     fn spawn_track_poller(self: &Arc<Self>) {
-        if self.cap.label() == "sine" {
+        if self.cap_label().starts_with("sine") {
             return;
         }
         let me = self.clone();
-        let lbl = self.cap.label();
-        let hint = (!lbl.is_empty()).then_some(lbl);
         tokio::spawn(async move {
+            let mut last_gen = me.cap_gen.load(Ordering::SeqCst);
             let mut last_key: Option<(String, String)> = None;
             let mut last_had_art = false;
             let mut art_retries = 0u8;
             while !me.stopping.load(Ordering::Relaxed) {
+                let cur_gen = me.cap_gen.load(Ordering::SeqCst);
+                if cur_gen != last_gen {
+                    last_gen = cur_gen;
+                    last_key = None;
+                    last_had_art = false;
+                    art_retries = 0;
+                }
+                let lbl = me.cap_label();
+                let hint = (!lbl.is_empty()).then_some(lbl);
                 let h = hint.clone();
                 let peek = tokio::task::spawn_blocking(move || current_track(h.as_deref(), false))
                     .await
@@ -551,7 +598,8 @@ impl Host {
         if let Some(mut h) = self.out.lock().take() {
             h.stop();
         }
-        self.cap.stop();
+        let cap = self.cap.lock().clone();
+        cap.stop();
     }
 
     // ---- commands ------------------------------------------------------------------------
@@ -603,6 +651,14 @@ impl Host {
                 let me = self.clone();
                 tokio::spawn(async move { me.handoff(id).await });
             }
+            Command::SwitchSource(source) => self.switch_source(source).await,
+            Command::SetBroadcastMuted(muted) => {
+                self.broadcast_muted.store(muted, Ordering::Relaxed);
+                self.ev.emit(Event::BroadcastMuted(muted));
+                if muted {
+                    self.ev.emit(Event::AudioLevel(0.0));
+                }
+            }
             Command::Status => {}
             other => self.ev.error(format!("not available while hosting: {other:?}")),
         }
@@ -634,8 +690,47 @@ impl Host {
         )));
     }
 
+    async fn switch_source(self: &Arc<Self>, source: Source) {
+        let direct = self.opts.direct;
+        let resolved = tokio::task::spawn_blocking(move || {
+            let (cap, note) = resolve_source(&source, direct)?;
+            cap.start()?;
+            Ok::<_, anyhow::Error>((cap, note))
+        })
+        .await;
+
+        let (new_cap, note) = match resolved {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                self.ev.error(format!("{e}"));
+                return;
+            }
+            Err(e) => {
+                self.ev.error(format!("failed to switch source: {e}"));
+                return;
+            }
+        };
+
+        let label = new_cap.label();
+        let old_cap = {
+            let mut g = self.cap.lock();
+            std::mem::replace(&mut *g, new_cap)
+        };
+        self.cap_gen.fetch_add(1, Ordering::SeqCst);
+        tokio::task::spawn_blocking(move || old_cap.stop());
+
+        *self.track.lock() = None;
+        if let Some(n) = note {
+            self.ev.emit(Event::Info(n));
+        }
+        self.ev.emit(Event::SourceChanged { app: label.clone() });
+        self.ev.emit(Event::NowPlaying(None));
+        self.ctl_all(app_msg(&label)).await;
+        self.ctl_all(track_msg(None)).await;
+    }
+
     async fn handle_local_media(&self, action: MediaAction) {
-        let hint = cfg!(target_os = "linux").then(|| self.cap.label());
+        let hint = cfg!(target_os = "linux").then(|| self.cap_label());
         let (_, msg) = tokio::task::spawn_blocking(move || media_control(action, hint.as_deref()))
             .await
             .unwrap_or((false, "media control failed".into()));
@@ -649,7 +744,7 @@ impl Host {
             let me = self.clone();
             let p = peer.clone();
             tokio::spawn(async move {
-                let hint = cfg!(target_os = "linux").then(|| me.cap.label());
+                let hint = cfg!(target_os = "linux").then(|| me.cap_label());
                 let (ok, msg) = tokio::task::spawn_blocking(move || media_control(action, hint.as_deref()))
                     .await
                     .unwrap_or((false, "media control failed".into()));
@@ -1084,6 +1179,6 @@ impl Host {
     }
 
     pub fn cap_label(&self) -> String {
-        self.cap.label()
+        self.cap.lock().label()
     }
 }

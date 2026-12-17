@@ -2,7 +2,7 @@ use crate::apps::{describe_app, AppDescriptor};
 use crate::config::{default_system_name, GuiConfig};
 use soundlane_core::api::{
     Command, Event, HostOptions, JoinOptions, LatencyInfo, NetOptions, PeerInfo, Permission, Role,
-    Source, TrackInfo,
+    Source, TrackInfo, UpdateInfo, UpdateStatus,
 };
 
 pub const WAVE_BAR_COUNT: usize = 20;
@@ -26,6 +26,7 @@ pub enum ModalKind {
     ConfirmKick { peer_id: u32, peer_name: String },
     ConfirmLeave,
     ConfirmClose,
+    SwitchApp,
 }
 
 impl ModalKind {
@@ -36,6 +37,7 @@ impl ModalKind {
             Self::ConfirmKick { .. } => 2,
             Self::ConfirmLeave => 3,
             Self::ConfirmClose => 4,
+            Self::SwitchApp => 5,
         }
     }
 }
@@ -73,7 +75,19 @@ pub enum Out {
     CopyClipboard(String),
     SaveConfig(GuiConfig),
     RespawnCore,
+    RestartApp,
     ExitApp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdatePhase {
+    Idle = 0,
+    Checking = 1,
+    Available = 2,
+    Downloading = 3,
+    Installing = 4,
+    ReadyToRestart = 5,
+    Failed = 6,
 }
 
 pub fn parse_source(raw: &str) -> Option<Source> {
@@ -98,6 +112,192 @@ pub fn short_code_preview(code: &str) -> String {
     let head: String = chars[..12].iter().collect();
     let tail: String = chars[chars.len() - 8..].iter().collect();
     format!("{head}…{tail}")
+}
+
+/// Maps a raw linear `AudioLevel` (`0.0..=1.0`) to a perceptually sensitive waveform energy.
+/// Lifts quiet-to-moderate app volumes (25%–60% playback) while gating silence and preserving
+/// beat headroom on loud tracks.
+pub fn shape_audio_energy(raw_level: f32) -> f32 {
+    const NOISE_FLOOR: f32 = 0.004;
+    let raw = raw_level.clamp(0.0, 1.0);
+    if raw <= NOISE_FLOOR {
+        return 0.0;
+    }
+    let normalized = (raw - NOISE_FLOOR) / (1.0 - NOISE_FLOOR);
+    normalized.powf(0.55).clamp(0.0, 1.0)
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn strip_trailing_parenthetical(s: &str) -> &str {
+    let trimmed = s.trim();
+    if let Some(without_close) = trimmed.strip_suffix(')') {
+        if let Some(open_idx) = without_close.rfind('(') {
+            let head = without_close[..open_idx].trim();
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    trimmed
+}
+
+enum MediaActionKind {
+    PlayPause,
+    NextTrack,
+    PrevTrack,
+}
+
+fn classify_media_action(lower: &str) -> Option<MediaActionKind> {
+    if lower.contains("play/pause") || lower.contains("play-pause") {
+        Some(MediaActionKind::PlayPause)
+    } else if lower.contains("next track") || lower.contains("to next") {
+        Some(MediaActionKind::NextTrack)
+    } else if lower.contains("previous track") || lower.contains("to previous") {
+        Some(MediaActionKind::PrevTrack)
+    } else {
+        None
+    }
+}
+
+fn prettify_media_failure(raw: &str, on_host: bool) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("permission") {
+        return Some("Ask the host to enable Media control".into());
+    }
+    if lower.contains("playerctl") && lower.contains("not installed") {
+        return Some(if on_host {
+            "Host needs playerctl for media controls".into()
+        } else {
+            "Install playerctl for media controls".into()
+        });
+    }
+    if lower.contains("no controllable media player") {
+        return Some(if on_host {
+            "No media player found on host".into()
+        } else {
+            "No media player found".into()
+        });
+    }
+    if lower.contains("not supported") {
+        return Some(if on_host {
+            "Media controls aren't supported on host".into()
+        } else {
+            "Media controls aren't supported on this OS".into()
+        });
+    }
+    if lower.contains("media control failed") {
+        return Some("Media control failed".into());
+    }
+    None
+}
+
+pub fn prettify_media_result(ok: bool, raw: &str) -> (String, ToastKind) {
+    let cleaned = strip_trailing_parenthetical(raw);
+    let lower = cleaned.to_ascii_lowercase();
+
+    if !ok {
+        let msg = prettify_media_failure(&lower, true).unwrap_or_else(|| {
+            if cleaned.is_empty() {
+                "Media control failed".into()
+            } else {
+                capitalize_first(cleaned)
+            }
+        });
+        return (msg, ToastKind::Warning);
+    }
+
+    if let Some(fail) = prettify_media_failure(&lower, true) {
+        return (fail, ToastKind::Warning);
+    }
+
+    let msg = match classify_media_action(&lower) {
+        Some(MediaActionKind::PlayPause) => "Toggled play/pause".into(),
+        Some(MediaActionKind::NextTrack) => "Skipped to next track".into(),
+        Some(MediaActionKind::PrevTrack) => "Skipped to previous track".into(),
+        None => {
+            if cleaned.is_empty() {
+                "Media control sent".into()
+            } else {
+                capitalize_first(cleaned)
+            }
+        }
+    };
+    (msg, ToastKind::Success)
+}
+
+pub fn prettify_info_toast(raw: &str) -> (String, ToastKind) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("[media]") {
+        let body = rest.trim();
+        let (actor, payload) = match body.split_once(": ") {
+            Some((name, msg)) if !name.trim().is_empty() => (Some(name.trim()), msg.trim()),
+            _ => (None, body),
+        };
+        let cleaned = strip_trailing_parenthetical(payload);
+        let lower = cleaned.to_ascii_lowercase();
+
+        if let Some(fail) = prettify_media_failure(&lower, false) {
+            let msg = match actor {
+                Some(peer) => format!("{peer}: {fail}"),
+                None => fail,
+            };
+            return (msg, ToastKind::Warning);
+        }
+
+        if let Some(action) = classify_media_action(&lower) {
+            return match actor {
+                Some(peer) => {
+                    let verb = match action {
+                        MediaActionKind::PlayPause => "toggled play/pause",
+                        MediaActionKind::NextTrack => "skipped to next track",
+                        MediaActionKind::PrevTrack => "skipped to previous track",
+                    };
+                    (format!("{peer} {verb}"), ToastKind::Info)
+                }
+                None => {
+                    let text = match action {
+                        MediaActionKind::PlayPause => "Toggled play/pause",
+                        MediaActionKind::NextTrack => "Skipped to next track",
+                        MediaActionKind::PrevTrack => "Skipped to previous track",
+                    };
+                    (text.into(), ToastKind::Success)
+                }
+            };
+        }
+
+        let fallback = if cleaned.is_empty() {
+            "Media control sent".into()
+        } else {
+            capitalize_first(cleaned)
+        };
+        let msg = match actor {
+            Some(peer) => format!("{peer}: {fallback}"),
+            None => fallback,
+        };
+        return (msg, ToastKind::Info);
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("asked the host for ") {
+        let what = rest.trim().trim_end_matches('.').trim();
+        let lower = what.to_ascii_lowercase();
+        let msg = match classify_media_action(&lower) {
+            Some(MediaActionKind::PlayPause) => "Requesting play/pause…".into(),
+            Some(MediaActionKind::NextTrack) => "Requesting next track…".into(),
+            Some(MediaActionKind::PrevTrack) => "Requesting previous track…".into(),
+            None if !what.is_empty() => format!("Requesting {what}…"),
+            None => "Sending media request…".into(),
+        };
+        return (msg, ToastKind::Info);
+    }
+
+    (raw.to_string(), ToastKind::Info)
 }
 
 pub struct GuiState {
@@ -142,6 +342,8 @@ pub struct GuiState {
     // Dashboard
     pub sync_drawer_open: bool,
     pub active_app: String,
+    pub host_monitored: bool,
+    pub broadcast_muted: bool,
     pub track: Option<TrackInfo>,
     pub delay_ms: u32,
     pub volume: u8,
@@ -150,6 +352,11 @@ pub struct GuiState {
     pub can_stream: bool,
     pub peers: Vec<PeerInfo>,
     pub latency: Option<LatencyInfo>,
+
+    // Live Switch App modal
+    pub switch_source_text: String,
+    pub switch_selected_idx: i32,
+    pub switch_error: Option<String>,
 
     // Real sound-reactive waveform state
     pub audio_level: f32,
@@ -167,6 +374,13 @@ pub struct GuiState {
     pub dirty_apps: bool,
     pub dirty_peers: bool,
     pub dirty_track: bool,
+
+    // Self-update state
+    pub update_phase: UpdatePhase,
+    pub update_info: Option<UpdateInfo>,
+    pub update_label: String,
+    pub update_progress: i32,
+    pub manual_update_check: bool,
 }
 
 impl GuiState {
@@ -216,6 +430,8 @@ impl GuiState {
             code_copied_ticks: 0,
             sync_drawer_open: false,
             active_app: String::new(),
+            host_monitored: false,
+            broadcast_muted: false,
             track: None,
             delay_ms: 400,
             volume: config.volume,
@@ -224,6 +440,9 @@ impl GuiState {
             can_stream: false,
             peers: Vec::new(),
             latency: None,
+            switch_source_text: String::new(),
+            switch_selected_idx: -1,
+            switch_error: None,
             audio_level: 0.0,
             audio_avg: 0.0,
             wave_history: [0.0; WAVE_BAR_COUNT / 2],
@@ -232,6 +451,11 @@ impl GuiState {
             modal: ModalKind::None,
             toast: None,
             config_save_ticks: 0,
+            update_phase: UpdatePhase::Idle,
+            update_info: None,
+            update_label: String::new(),
+            update_progress: 0,
+            manual_update_check: false,
             dirty_apps: true,
             dirty_peers: true,
             dirty_track: true,
@@ -300,7 +524,12 @@ impl GuiState {
         self.join_error = None;
         self.sync_drawer_open = false;
         self.active_app.clear();
+        self.host_monitored = false;
+        self.broadcast_muted = false;
         self.track = None;
+        self.switch_source_text.clear();
+        self.switch_selected_idx = -1;
+        self.switch_error = None;
         self.can_media = false;
         self.can_stream = false;
         self.peers.clear();
@@ -507,6 +736,45 @@ impl GuiState {
         vec![Out::Core(Command::RegenerateRoomCode)]
     }
 
+    pub fn check_for_updates(&mut self, manual: bool) -> Vec<Out> {
+        if matches!(
+            self.update_phase,
+            UpdatePhase::Checking | UpdatePhase::Downloading | UpdatePhase::Installing
+        ) {
+            return Vec::new();
+        }
+        self.manual_update_check = manual;
+        self.update_phase = UpdatePhase::Checking;
+        vec![Out::Core(Command::CheckForUpdates)]
+    }
+
+    pub fn install_update(&mut self) -> Vec<Out> {
+        let Some(info) = self.update_info.clone() else {
+            return Vec::new();
+        };
+        if matches!(
+            self.update_phase,
+            UpdatePhase::Downloading | UpdatePhase::Installing
+        ) {
+            return Vec::new();
+        }
+        self.manual_update_check = true;
+        self.update_phase = UpdatePhase::Downloading;
+        self.update_progress = 0;
+        vec![Out::Core(Command::InstallUpdate(info))]
+    }
+
+    pub fn restart_after_update(&mut self) -> Vec<Out> {
+        if self.update_phase != UpdatePhase::ReadyToRestart {
+            return Vec::new();
+        }
+        vec![
+            Out::SaveConfig(self.snapshot_config()),
+            Out::Core(Command::Quit),
+            Out::RestartApp,
+        ]
+    }
+
     pub fn toggle_sync_drawer(&mut self) -> Vec<Out> {
         self.sync_drawer_open = !self.sync_drawer_open;
         if self.sync_drawer_open {
@@ -591,6 +859,67 @@ impl GuiState {
         self.code_copied_ticks = 0;
         self.modal = ModalKind::AddInvite;
         vec![Out::Core(Command::NewInvite)]
+    }
+
+    pub fn open_switch_app(&mut self) -> Vec<Out> {
+        if !self.is_host() {
+            return Vec::new();
+        }
+        self.switch_source_text = self.active_app.clone();
+        self.switch_selected_idx = self
+            .apps
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case(self.switch_source_text.trim()))
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+        self.switch_error = None;
+        self.modal = ModalKind::SwitchApp;
+        vec![Out::Core(Command::ListApps)]
+    }
+
+    pub fn select_switch_app(&mut self, index: i32) {
+        if index >= 0 {
+            if let Some(app) = self.apps.get(index as usize) {
+                self.switch_selected_idx = index;
+                self.switch_source_text = app.clone();
+                self.switch_error = None;
+            }
+        }
+    }
+
+    pub fn set_switch_source_text(&mut self, text: String) {
+        self.switch_source_text = text;
+        self.switch_error = None;
+        self.switch_selected_idx = self
+            .apps
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case(self.switch_source_text.trim()))
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+    }
+
+    pub fn submit_switch_app(&mut self) -> Vec<Out> {
+        if !self.is_host() {
+            return Vec::new();
+        }
+        let Some(source) = parse_source(&self.switch_source_text) else {
+            self.switch_error = Some("Pick an app or enter a source (e.g. spotify.exe)".into());
+            return Vec::new();
+        };
+        self.switch_error = None;
+        vec![Out::Core(Command::SwitchSource(source))]
+    }
+
+    pub fn toggle_broadcast_mute(&mut self) -> Vec<Out> {
+        if !self.is_host() {
+            return Vec::new();
+        }
+        let next = !self.broadcast_muted;
+        self.broadcast_muted = next;
+        if next {
+            self.audio_level = 0.0;
+        }
+        vec![Out::Core(Command::SetBroadcastMuted(next))]
     }
 
     pub fn toggle_peer_media(&mut self, peer_id: u32) -> Vec<Out> {
@@ -719,14 +1048,14 @@ impl GuiState {
         if self.screen == Screen::Dashboard {
             self.wave_tick = self.wave_tick.wrapping_add(1);
             let t = self.wave_tick as f32 * 0.22;
-            let energy = self.audio_level.clamp(0.0, 1.0);
+            let energy = shape_audio_energy(self.audio_level);
             // Adaptive moving baseline so kick/snare transients punch cleanly even on loud tracks
             self.audio_avg += (energy - self.audio_avg) * 0.08;
             let transient = (energy - self.audio_avg).max(0.0);
-            let pulse = (energy * 0.62 + transient * 2.6).clamp(0.0, 1.0);
+            let pulse = (energy * 0.68 + transient * 2.4).clamp(0.0, 1.0);
 
             // Smooth decay in case audio pauses/stops
-            self.audio_level *= 0.86;
+            self.audio_level *= 0.82;
 
             // Ripple real audio pulses outward from the center bars
             for k in (1..self.wave_history.len()).rev() {
@@ -759,11 +1088,13 @@ impl GuiState {
             Event::Hosting {
                 app,
                 delay_ms,
+                monitored,
                 note,
-                ..
             } => {
                 self.role = Some(Role::Host);
                 self.active_app = app;
+                self.host_monitored = monitored;
+                self.broadcast_muted = false;
                 self.delay_ms = delay_ms;
                 if let Some(n) = note {
                     self.set_toast(n, ToastKind::Info);
@@ -874,6 +1205,40 @@ impl GuiState {
                 self.dirty_track = true;
                 Vec::new()
             }
+            Event::SourceChanged { app } => {
+                let desc = describe_app(&app);
+                self.active_app = app;
+                self.track = None;
+                self.dirty_track = true;
+                if self.modal == ModalKind::SwitchApp {
+                    self.modal = ModalKind::None;
+                    self.switch_error = None;
+                }
+                self.set_toast(
+                    format!("Switched to {}", desc.display_name),
+                    ToastKind::Success,
+                );
+                Vec::new()
+            }
+            Event::BroadcastMuted(muted) => {
+                self.broadcast_muted = muted;
+                if muted {
+                    self.audio_level = 0.0;
+                }
+                self.set_toast(
+                    if muted {
+                        "Broadcast muted"
+                    } else {
+                        "Broadcast unmuted"
+                    },
+                    if muted {
+                        ToastKind::Warning
+                    } else {
+                        ToastKind::Success
+                    },
+                );
+                Vec::new()
+            }
             Event::PermissionChanged { stream, media } => {
                 self.can_stream = stream;
                 self.can_media = media;
@@ -886,14 +1251,8 @@ impl GuiState {
                 Vec::new()
             }
             Event::MediaResult { ok, message } => {
-                self.set_toast(
-                    message,
-                    if ok {
-                        ToastKind::Success
-                    } else {
-                        ToastKind::Warning
-                    },
-                );
+                let (pretty, kind) = prettify_media_result(ok, &message);
+                self.set_toast(pretty, kind);
                 Vec::new()
             }
             Event::Apps(list) => {
@@ -901,19 +1260,29 @@ impl GuiState {
                 self.dirty_apps = true;
                 if self.apps.is_empty() {
                     self.selected_app_idx = -1;
-                } else if self.host_source_text.trim().is_empty() {
-                    self.selected_app_idx = 0;
-                    self.host_source_text = self.apps[0].clone();
+                    self.switch_selected_idx = -1;
                 } else {
-                    self.selected_app_idx = self
+                    if self.host_source_text.trim().is_empty() {
+                        self.selected_app_idx = 0;
+                        self.host_source_text = self.apps[0].clone();
+                    } else {
+                        self.selected_app_idx = self
+                            .apps
+                            .iter()
+                            .position(|a| a.eq_ignore_ascii_case(self.host_source_text.trim()))
+                            .map(|i| i as i32)
+                            .unwrap_or(-1);
+                    }
+                    self.switch_selected_idx = self
                         .apps
                         .iter()
-                        .position(|a| a == self.host_source_text.trim())
+                        .position(|a| a.eq_ignore_ascii_case(self.switch_source_text.trim()))
                         .map(|i| i as i32)
                         .unwrap_or(-1);
                 }
                 Vec::new()
             }
+            Event::Update(status) => self.on_update_status(status),
             Event::HandoffRequested { from } => {
                 self.set_toast(
                     format!("Declined host handoff from {from}"),
@@ -921,8 +1290,13 @@ impl GuiState {
                 );
                 vec![Out::Core(Command::DeclineHandoff)]
             }
-            Event::HandoffStatus(msg) | Event::Info(msg) => {
+            Event::HandoffStatus(msg) => {
                 self.set_toast(msg, ToastKind::Info);
+                Vec::new()
+            }
+            Event::Info(msg) => {
+                let (pretty, kind) = prettify_info_toast(&msg);
+                self.set_toast(pretty, kind);
                 Vec::new()
             }
             Event::RoleChanged(role) => {
@@ -952,6 +1326,13 @@ impl GuiState {
                 Vec::new()
             }
             Event::Error(msg) => {
+                if msg
+                    .to_ascii_lowercase()
+                    .contains("permission to control media")
+                {
+                    self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+                    return Vec::new();
+                }
                 match self.screen {
                     Screen::Starting => {
                         if self.starting_from_host {
@@ -968,6 +1349,9 @@ impl GuiState {
                     Screen::Dashboard if self.modal == ModalKind::AddInvite => {
                         self.exchange_error = Some(msg.clone());
                     }
+                    Screen::Dashboard if self.modal == ModalKind::SwitchApp => {
+                        self.switch_error = Some(msg.clone());
+                    }
                     _ => {}
                 }
                 self.set_toast(msg, ToastKind::Error);
@@ -981,6 +1365,94 @@ impl GuiState {
                     reason
                 };
                 self.screen = Screen::Ended;
+                Vec::new()
+            }
+        }
+    }
+
+    fn on_update_status(&mut self, status: UpdateStatus) -> Vec<Out> {
+        match status {
+            UpdateStatus::Checking => {
+                self.update_phase = UpdatePhase::Checking;
+                Vec::new()
+            }
+            UpdateStatus::UpToDate { current_version } => {
+                self.update_phase = UpdatePhase::Idle;
+                self.update_info = None;
+                self.update_label.clear();
+                self.update_progress = 0;
+                if std::mem::take(&mut self.manual_update_check) {
+                    self.set_toast(
+                        format!("You're up to date (v{current_version})"),
+                        ToastKind::Success,
+                    );
+                }
+                Vec::new()
+            }
+            UpdateStatus::Available(info) => {
+                self.update_phase = UpdatePhase::Available;
+                self.update_label = info.latest_version.clone();
+                self.update_info = Some(info);
+                self.update_progress = 0;
+                self.manual_update_check = false;
+                Vec::new()
+            }
+            UpdateStatus::Downloading { percent, .. } => {
+                self.update_phase = UpdatePhase::Downloading;
+                self.update_progress = percent as i32;
+                Vec::new()
+            }
+            UpdateStatus::Installing => {
+                self.update_phase = UpdatePhase::Installing;
+                self.update_progress = 100;
+                Vec::new()
+            }
+            UpdateStatus::ReadyToRestart { version } => {
+                self.update_phase = UpdatePhase::ReadyToRestart;
+                self.update_label = version.clone();
+                self.update_progress = 100;
+                self.manual_update_check = false;
+                // Never interrupt a live listening session: only auto-restart when idle.
+                if !self.mock && !self.is_session_active() {
+                    self.set_toast(
+                        format!("Updated to {version} — restarting..."),
+                        ToastKind::Success,
+                    );
+                    vec![
+                        Out::SaveConfig(self.snapshot_config()),
+                        Out::Core(Command::Quit),
+                        Out::RestartApp,
+                    ]
+                } else {
+                    self.set_toast(
+                        format!("Updated to {version} — restart when you're done"),
+                        ToastKind::Success,
+                    );
+                    Vec::new()
+                }
+            }
+            UpdateStatus::Failed(err) => {
+                let was_installing = matches!(
+                    self.update_phase,
+                    UpdatePhase::Downloading | UpdatePhase::Installing
+                );
+                let was_manual = std::mem::take(&mut self.manual_update_check);
+                if was_installing {
+                    // Keep the update offered so the user can retry.
+                    self.update_phase = if self.update_info.is_some() {
+                        UpdatePhase::Available
+                    } else {
+                        UpdatePhase::Failed
+                    };
+                    self.update_progress = 0;
+                    self.set_toast(format!("Update failed: {err}"), ToastKind::Error);
+                } else if was_manual {
+                    self.update_phase = UpdatePhase::Failed;
+                    self.set_toast(format!("Update check failed: {err}"), ToastKind::Warning);
+                } else {
+                    // Silent background startup check (e.g. offline): stay unobtrusive.
+                    self.update_phase = UpdatePhase::Idle;
+                }
                 Vec::new()
             }
         }
@@ -1338,5 +1810,258 @@ mod tests {
         let _ = s.on_core_event(Event::NowPlaying(None));
         assert!(s.track.is_none());
         assert!(s.dirty_track);
+    }
+
+    fn sample_update() -> UpdateInfo {
+        UpdateInfo {
+            current_version: "0.1.0".into(),
+            latest_version: "v0.2.0".into(),
+            asset_name: "soundlane-gui-windows-x64.exe".into(),
+            download_url: "https://example.invalid/bin".into(),
+            checksum_url: None,
+            release_url: "https://example.invalid/rel".into(),
+            size_bytes: Some(1024),
+            notes: "Notes".into(),
+        }
+    }
+
+    fn real_state() -> GuiState {
+        GuiState::new(
+            GuiConfig::default(),
+            Some("tester".into()),
+            Some(soundlane_core::api::DEFAULT_STUN.into()),
+            false,
+        )
+    }
+
+    #[test]
+    fn silent_startup_update_failure_stays_unobtrusive() {
+        let mut s = real_state();
+        let outs = s.check_for_updates(false);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::CheckForUpdates))));
+        let _ = s.on_core_event(Event::Update(UpdateStatus::Failed("offline".into())));
+        assert_eq!(s.update_phase, UpdatePhase::Idle);
+        assert!(s.toast.is_none());
+    }
+
+    #[test]
+    fn manual_check_reports_up_to_date() {
+        let mut s = real_state();
+        let _ = s.check_for_updates(true);
+        let _ = s.on_core_event(Event::Update(UpdateStatus::UpToDate {
+            current_version: "0.1.0".into(),
+        }));
+        assert_eq!(s.update_phase, UpdatePhase::Idle);
+        assert!(s
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("up to date")));
+    }
+
+    #[test]
+    fn update_download_then_auto_restart_on_welcome() {
+        let mut s = real_state();
+        let _ = s.check_for_updates(true);
+        let info = sample_update();
+        let _ = s.on_core_event(Event::Update(UpdateStatus::Available(info.clone())));
+        assert_eq!(s.update_phase, UpdatePhase::Available);
+        assert_eq!(s.update_label, "v0.2.0");
+
+        let outs = s.install_update();
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::InstallUpdate(u)) if u == &info)));
+
+        let _ = s.on_core_event(Event::Update(UpdateStatus::Downloading {
+            downloaded: 512,
+            total: Some(1024),
+            percent: 50,
+        }));
+        assert_eq!(s.update_progress, 50);
+
+        let outs = s.on_core_event(Event::Update(UpdateStatus::ReadyToRestart {
+            version: "v0.2.0".into(),
+        }));
+        assert_eq!(s.update_phase, UpdatePhase::ReadyToRestart);
+        assert!(outs.iter().any(|o| matches!(o, Out::RestartApp)));
+    }
+
+    #[test]
+    fn update_never_force_restarts_during_active_session() {
+        let mut s = real_state();
+        s.update_info = Some(sample_update());
+        s.update_phase = UpdatePhase::Available;
+        let _ = s.install_update();
+        s.screen = Screen::Dashboard;
+        let outs = s.on_core_event(Event::Update(UpdateStatus::ReadyToRestart {
+            version: "v0.2.0".into(),
+        }));
+        assert!(!outs.iter().any(|o| matches!(o, Out::RestartApp)));
+        assert_eq!(s.update_phase, UpdatePhase::ReadyToRestart);
+
+        // Restart only happens when the user asks for it
+        let outs = s.restart_after_update();
+        assert!(outs.iter().any(|o| matches!(o, Out::RestartApp)));
+    }
+
+    #[test]
+    fn failed_download_keeps_update_retryable() {
+        let mut s = real_state();
+        s.update_info = Some(sample_update());
+        s.update_phase = UpdatePhase::Available;
+        let _ = s.install_update();
+        let _ = s.on_core_event(Event::Update(UpdateStatus::Failed(
+            "SHA-256 checksum mismatch".into(),
+        )));
+        assert_eq!(s.update_phase, UpdatePhase::Available);
+        assert!(!s.install_update().is_empty());
+    }
+
+    #[test]
+    fn host_switch_app_modal_and_broadcast_mute_flow() {
+        let mut s = make_state();
+        let _ = s.on_core_event(Event::Hosting {
+            app: "spotify.exe".into(),
+            delay_ms: 400,
+            monitored: false,
+            note: None,
+        });
+        s.screen = Screen::Dashboard;
+        assert!(!s.host_monitored);
+        assert!(!s.broadcast_muted);
+
+        // Toggle broadcast mute
+        let outs = s.toggle_broadcast_mute();
+        assert!(s.broadcast_muted);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetBroadcastMuted(true)))));
+        let _ = s.on_core_event(Event::BroadcastMuted(false));
+        assert!(!s.broadcast_muted);
+
+        // Open Switch App modal -> refreshes apps -> pick another -> submit -> SourceChanged closes modal
+        let outs = s.open_switch_app();
+        assert_eq!(s.modal, ModalKind::SwitchApp);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListApps))));
+
+        let _ = s.on_core_event(Event::Apps(vec!["spotify.exe".into(), "chrome.exe".into()]));
+        s.select_switch_app(1);
+        assert_eq!(s.switch_source_text, "chrome.exe");
+
+        let outs = s.submit_switch_app();
+        assert!(outs.iter().any(|o| matches!(
+            o,
+            Out::Core(Command::SwitchSource(Source::App(a))) if a == "chrome.exe"
+        )));
+
+        let _ = s.on_core_event(Event::SourceChanged {
+            app: "chrome.exe".into(),
+        });
+        assert_eq!(s.active_app, "chrome.exe");
+        assert_eq!(s.modal, ModalKind::None);
+    }
+
+    #[test]
+    fn media_control_alerts_are_prettified_for_host_and_guest() {
+        let mut s = make_state();
+
+        // Windows host local media info
+        let _ = s.on_core_event(Event::Info(
+            "[media] sent the media play/pause key (Windows applies it to whichever player is current)".into(),
+        ));
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("Toggled play/pause", ToastKind::Success))
+        );
+
+        let _ = s.on_core_event(Event::Info(
+            "[media] sent the media next track key (Windows applies it to whichever player is current)".into(),
+        ));
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("Skipped to next track", ToastKind::Success))
+        );
+
+        // Host notification when a peer triggers media control
+        let _ = s.on_core_event(Event::Info(
+            "[media] alice: sent the media previous track key (Windows applies it to whichever player is current)".into(),
+        ));
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("alice skipped to previous track", ToastKind::Info))
+        );
+
+        // Guest pending media request
+        let _ = s.on_core_event(Event::Info("asked the host for play/pause ...".into()));
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("Requesting play/pause…", ToastKind::Info))
+        );
+
+        // Guest media result (Windows + mock + failure)
+        let _ = s.on_core_event(Event::MediaResult {
+            ok: true,
+            message:
+                "sent the media next track key (Windows applies it to whichever player is current)"
+                    .into(),
+        });
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("Skipped to next track", ToastKind::Success))
+        );
+
+        let _ = s.on_core_event(Event::MediaResult {
+            ok: false,
+            message: "you do not have permission".into(),
+        });
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("Ask the host to enable Media control", ToastKind::Warning))
+        );
+
+        let _ = s.on_core_event(Event::Info(
+            "[media] no controllable media player found".into(),
+        ));
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("No media player found", ToastKind::Warning))
+        );
+    }
+
+    #[test]
+    fn waveform_sensitivity_lifts_low_volume_while_gating_silence() {
+        assert_eq!(shape_audio_energy(0.0), 0.0);
+        assert_eq!(shape_audio_energy(0.003), 0.0);
+
+        // Low-to-moderate volume (e.g. 30%-40% app volume) is perceptually lifted well above raw linear
+        let low = shape_audio_energy(0.08);
+        assert!(
+            low > 0.20 && low < 0.35,
+            "expected lifted low energy, got {low}"
+        );
+
+        // Loud audio stays below 1.0 until near peak so beat transients retain headroom
+        let loud = shape_audio_energy(0.60);
+        assert!(
+            loud > 0.70 && loud < 0.85,
+            "expected headroom at 0.60, got {loud}"
+        );
+
+        // End-to-end bar deflection at low listening volume (0.08)
+        let mut s = make_state();
+        s.role = Some(Role::Guest);
+        s.screen = Screen::Dashboard;
+        let idle = s.wave_bars[WAVE_BAR_COUNT / 2];
+        s.on_core_event(Event::AudioLevel(0.08));
+        s.on_tick();
+        assert!(
+            s.wave_bars[WAVE_BAR_COUNT / 2] > idle + 0.12,
+            "expected visible bar deflection at 0.08 audio level, got {}",
+            s.wave_bars[WAVE_BAR_COUNT / 2]
+        );
     }
 }

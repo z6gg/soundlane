@@ -40,6 +40,9 @@ cargo run -p soundlane-gui
 - `--name <NAME>` — Override saved/default display name for this launch.
 - `--stun <URL>` — Use a custom STUN server URL (defaults to Google STUN).
 - `--no-stun` — Disable STUN for pure LAN / VPN / IPv6 connections.
+- `--signal <URL>` — Use a custom signalling broker URL (defaults to `https://ntfy.sh`).
+- `--no-signal` — Disable short room-code signalling and use manual `O-`/`A-` invite codes only.
+- `--no-update-check` — Skip the automatic GitHub Releases update check on startup.
 - `--version` — Print the build version.
 
 ## Local Settings

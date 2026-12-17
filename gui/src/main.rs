@@ -47,6 +47,10 @@ struct Cli {
     /// Disable short room-code signalling and use manual O-/A- invite codes only
     #[arg(long, conflicts_with = "signal")]
     no_signal: bool,
+
+    /// Skip automatic check for updates on startup
+    #[arg(long)]
+    no_update_check: bool,
 }
 
 struct AppRuntime {
@@ -122,6 +126,23 @@ impl AppRuntime {
                 Out::RespawnCore => {
                     self.core = Self::spawn_core(self.state.mock);
                 }
+                Out::RestartApp => {
+                    if self.state.mock {
+                        self.state
+                            .set_toast("Mock mode: restart skipped", ToastKind::Info);
+                    } else {
+                        match soundlane_core::update::relaunch_after_update() {
+                            Ok(()) => {
+                                let _ = window.hide();
+                                let _ = slint::quit_event_loop();
+                            }
+                            Err(e) => {
+                                self.state
+                                    .set_toast(format!("Restart failed: {e}"), ToastKind::Error);
+                            }
+                        }
+                    }
+                }
                 Out::ExitApp => {
                     let _ = window.hide();
                     let _ = slint::quit_event_loop();
@@ -144,6 +165,9 @@ impl AppRuntime {
         window.set_screen_id(s.screen as i32);
         window.set_starting_message(s.starting_message.clone().into());
         window.set_ended_reason(s.ended_reason.clone().into());
+        window.set_update_state(s.update_phase as i32);
+        window.set_update_label(s.update_label.clone().into());
+        window.set_update_progress(s.update_progress);
 
         // Only push editable text fields back when state differs (preserves caret position)
         if window.get_display_name().as_str() != s.display_name {
@@ -160,6 +184,9 @@ impl AppRuntime {
         }
         if window.get_host_answer_input().as_str() != s.host_answer_input {
             window.set_host_answer_input(s.host_answer_input.clone().into());
+        }
+        if window.get_switch_source_text().as_str() != s.switch_source_text {
+            window.set_switch_source_text(s.switch_source_text.clone().into());
         }
 
         // Host setup
@@ -185,6 +212,8 @@ impl AppRuntime {
         // Dashboard
         let app_desc = s.active_app_descriptor();
         window.set_is_host(s.is_host());
+        window.set_host_monitored(s.host_monitored);
+        window.set_broadcast_muted(s.broadcast_muted);
         window.set_room_code(s.room_code.clone().into());
         window.set_room_locked(s.room_locked);
         window.set_room_code_copied(s.room_code_recently_copied());
@@ -247,6 +276,8 @@ impl AppRuntime {
 
         // Modal
         window.set_modal_id(s.modal.id());
+        window.set_switch_selected_idx(s.switch_selected_idx);
+        window.set_switch_error(s.switch_error.clone().unwrap_or_default().into());
         if let ModalKind::ConfirmKick { peer_name, .. } = &s.modal {
             window.set_kick_peer_name(peer_name.clone().into());
         } else {
@@ -296,6 +327,7 @@ impl AppRuntime {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    soundlane_core::update::cleanup_old_binary();
     let cli = Cli::parse();
     let stun = if cli.no_stun {
         None
@@ -315,6 +347,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let window = MainWindow::new()?;
     window.set_mock_mode(cli.mock);
     window.set_is_linux(cfg!(target_os = "linux"));
+    window.set_app_version(VERSION.into());
 
     let apps_model = Rc::new(VecModel::<AppRow>::default());
     let peers_model = Rc::new(VecModel::<PeerRow>::default());
@@ -334,6 +367,12 @@ fn main() -> Result<(), slint::PlatformError> {
     }));
 
     rt.borrow_mut().sync_ui(&window);
+    if !cli.no_update_check && !cli.mock {
+        let mut r = rt.borrow_mut();
+        let outs = r.state.check_for_updates(false);
+        r.run_outs(outs, &window);
+        r.sync_ui(&window);
+    }
 
     macro_rules! bind {
         ($cb:ident, |$r:ident, $w:ident| $body:block) => {{
@@ -387,6 +426,18 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     bind!(on_open_join_setup, |r, w| {
         let outs = r.state.open_join_setup();
+        r.run_outs(outs, &w);
+    });
+    bind!(on_check_updates, |r, w| {
+        let outs = r.state.check_for_updates(true);
+        r.run_outs(outs, &w);
+    });
+    bind!(on_install_update, |r, w| {
+        let outs = r.state.install_update();
+        r.run_outs(outs, &w);
+    });
+    bind!(on_restart_app, |r, w| {
+        let outs = r.state.restart_after_update();
         r.run_outs(outs, &w);
     });
     bind!(on_back_to_welcome, |r, _w| {
@@ -481,6 +532,24 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    bind!(on_toggle_broadcast_mute, |r, w| {
+        let outs = r.state.toggle_broadcast_mute();
+        r.run_outs(outs, &w);
+    });
+    bind!(on_open_switch_app, |r, w| {
+        let outs = r.state.open_switch_app();
+        r.run_outs(outs, &w);
+    });
+    bind!(on_select_switch_app, |r, _w, idx| {
+        r.state.select_switch_app(idx);
+    });
+    bind!(on_switch_source_edited, |r, _w, text| {
+        r.state.set_switch_source_text(text.to_string());
+    });
+    bind!(on_submit_switch_app, |r, w| {
+        let outs = r.state.submit_switch_app();
+        r.run_outs(outs, &w);
+    });
     bind!(on_prev_track, |r, w| {
         let outs = r.state.prev_track();
         r.run_outs(outs, &w);

@@ -129,6 +129,10 @@ pub enum Command {
     ListPeers,
     /// `handoff(id)`: pass the party to another peer.
     Handoff(u32),
+    /// Switch the hosted audio source live without closing the room or dropping peers.
+    SwitchSource(Source),
+    /// Mute or unmute outgoing broadcast audio on the host without ending the room.
+    SetBroadcastMuted(bool),
 
     // ----- guest -----
     /// Fine tune playout (ms, positive = later).
@@ -153,8 +157,45 @@ pub enum Command {
     Status,
     /// List apps that currently play audio ([`Event::Apps`]).
     ListApps,
+    /// Check GitHub Releases for a newer version ([`Event::Update`]).
+    CheckForUpdates,
+    /// Download, verify, and install the given update ([`Event::Update`]).
+    InstallUpdate(UpdateInfo),
     /// `quit`
     Quit,
+}
+
+/// Information about an available application update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateInfo {
+    /// Currently running version (`soundlane_core::VERSION`).
+    pub current_version: String,
+    /// Display version or build label of the new release (e.g. `v0.2.0` or `latest (9537b63)`).
+    pub latest_version: String,
+    /// Binary asset filename on GitHub Releases.
+    pub asset_name: String,
+    /// Direct download URL for the binary asset.
+    pub download_url: String,
+    /// Optional `SHA256SUMS.txt` asset URL for integrity verification.
+    pub checksum_url: Option<String>,
+    /// Release page URL on GitHub.
+    pub release_url: String,
+    /// Expected download size in bytes, if reported.
+    pub size_bytes: Option<u64>,
+    /// Short summary from release notes.
+    pub notes: String,
+}
+
+/// Progress and result states for update checks and self-updating.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Checking,
+    UpToDate { current_version: String },
+    Available(UpdateInfo),
+    Downloading { downloaded: u64, total: Option<u64>, percent: u8 },
+    Installing,
+    ReadyToRestart { version: String },
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,12 +261,18 @@ pub enum Event {
     AudioLevel(f32),
     /// Currently playing track title, artist, and optional album art (`None` when unknown/cleared).
     NowPlaying(Option<TrackInfo>),
+    /// The host switched the active audio source mid-session (emitted on both host and guests).
+    SourceChanged { app: String },
+    /// Host broadcast mute state changed.
+    BroadcastMuted(bool),
     /// Your permissions changed (guest).
     PermissionChanged { stream: bool, media: bool },
     /// Result of a play/pause request.
     MediaResult { ok: bool, message: String },
     /// Apps playing audio right now.
     Apps(Vec<String>),
+    /// Update check / self-update progress or result.
+    Update(UpdateStatus),
     /// The host asks YOU to become host. Reply with AcceptHandoff / DeclineHandoff.
     HandoffRequested { from: String },
     /// Progress text of a handoff.

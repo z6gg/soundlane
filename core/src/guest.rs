@@ -425,6 +425,13 @@ impl Guest {
             "track" => {
                 self.ev.emit(Event::NowPlaying(parse_track_msg(&o)));
             }
+            "app" => {
+                if let Some(app) = o.get("app").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    let app = app.to_string();
+                    *self.app.lock() = app.clone();
+                    self.ev.emit(Event::SourceChanged { app });
+                }
+            }
             _ => {}
         }
     }
