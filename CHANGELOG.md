@@ -1,0 +1,77 @@
+# Changelog
+
+All notable changes to **SoundLane** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`), entries are tracked under `[Unreleased]` for active work and by milestone date for committed history on `main`.
+
+---
+
+## [Unreleased]
+
+> Active work currently in the working tree across the backend and GUI tracks (not yet committed).
+
+### Added
+- **Core — Short Room Codes & Signalling (`core/src/signal.rs`):**
+  - Added encrypted, one-step short room codes (`XXX-XXX`, e.g. `K7M-4QP`) backed by a pluggable `SignalBroker` trait using `ntfy.sh` (`DEFAULT_SIGNAL`) over HTTPS by default, with ChaCha20-Poly1305 AEAD payload encryption, hashed topics, and `X-Cache: no`.
+  - Added `NetOptions.signal`, `Command::SetRoomLocked(bool)`, `Command::RegenerateRoomCode`, and `Event::RoomCode { code, locked }` to `core/src/api.rs`.
+  - Auto-detected manual `O-...` invites vs. short room codes in `Command::Join`, preserving offline/serverless manual handshakes.
+  - Added local end-to-end tests in `core/src/e2e.rs` and mock support in `core/src/mock.rs` for the short room code flow.
+  - Added design spec in `docs/superpowers/specs/2026-12-17-ntfy-signalling-design.md`.
+- **Core — Audio Level Events:**
+  - Added `Event::AudioLevel(f32)` (`0.0..=1.0`) to `core/src/api.rs` for real-time frontend audio visualizers.
+- **Core — Now Playing Metadata & Improved Per-App Detection (`core/src/media.rs`, `core/src/capture.rs`):**
+  - Added `TrackInfo` and `Event::NowPlaying(Option<TrackInfo>)` to `core/src/api.rs`, reading live track title, artist, and album art via Windows SMTC / Linux MPRIS (`playerctl`) and relaying them to guests.
+  - Upgraded Windows app discovery in `core/src/capture.rs` to prioritize active and open WASAPI audio sessions alongside known audio apps.
+- **GUI — Cross-Platform Slint Desktop App (`gui/`):**
+  - Added `soundlane-gui` crate to the workspace (`Cargo.toml`) using Slint for Windows and Linux, strictly separated from networking/audio logic via `soundlane-core`.
+  - Implemented Welcome, Host Setup, Join Setup, Exchange, Dashboard (Now Playing with album art, 20-bar audio-reactive waveform, short room code controls, peer media permissions, sync drawer), and Session Ended screens (`gui/ui/`), app icon set, custom fonts, and local JSON settings persistence (`gui/src/config.rs`).
+  - Embedded the custom SoundLane application icon into the compiled Windows executable (`winresource` + `gui/ui/assets/icon.ico`) and desktop window (`gui/ui/assets/icon.png`).
+  - Added CLI flags (`--mock`, `--name`, `--stun`, `--no-stun`, `--version`) and `gui/README.md`.
+- **Public Repo Readiness (`README.md`, `LICENSE`, `assets/`):**
+  - Added public `README.md` with custom Remotion-rendered hero banner, looping animated product showcase GIF, and P2P architecture diagram in `assets/`.
+  - Added MIT `LICENSE` and ignored local `.serena/` directory in `.gitignore`.
+- **CLI — Short Room Code Support:**
+  - Wired short room code display, lock/unlock, regeneration, and signalling options into `cli/`.
+- **CI/CD (`.github/workflows/build.yml`):**
+  - Added Windows format, clippy, and release build steps for `soundlane-gui` (`soundlane-gui-windows-x64.exe`).
+  - Added a `build-linux` job on `ubuntu-latest` to test, lint, and build `soundlane-gui-linux-x64`, publishing Windows and Linux artifacts to releases.
+
+### Changed
+- **Repo Docs, Lints & Build Profile:**
+  - Renamed `CLAUDE.md` to `AGENTS.md` and added multi-chat ownership guidelines.
+  - Configured `[profile.dev]` (`debug = "line-tables-only"`) and `[profile.dev.package."*"]` (`debug = false`) in `Cargo.toml` to keep `target/` disk usage and Windows link times small.
+  - Fixed 15 clippy warnings in `soundlane-core` (including 3 `await_holding_lock` hazards in `host.rs` and `guest.rs`) and upgraded Windows CI to enforce `cargo clippy --workspace --all-targets --no-deps -- -D warnings`.
+
+### Removed
+- **Chat Feature (`core/`, `cli/`, `gui/`):** Removed `Command::SendChat`, `Event::ChatMessage`, chat relay/wire helpers, CLI chat commands, and unused GUI event match arm.
+- **TUI (`tui/`):** Removed the Ratatui TUI frontend (`soundlane-tui`) from the workspace and CI workflow (shelved for now; remains recoverable from git history if revisited later).
+
+---
+
+## Committed History (`main`)
+
+### 2026-11-30 — Media Track Controls (`c3addec`)
+#### Added
+- **Core, TUI, and CLI:** Added previous-track and next-track media control commands and events alongside play/pause (`core/src/api.rs`, `core/src/media.rs`, `core/src/host.rs`, `core/src/guest.rs`, `core/src/mock.rs`, `core/src/e2e.rs`, `tui/`, `cli/`).
+
+### 2026-11-29 — TUI UX Polish & Guest Chat Echo (`368a888`, `167a0bc`)
+#### Added
+- **TUI:** Enabled STUN by default, auto-copy of handshake codes, audio/latency gauges, local chat echo, and mouse interaction support (`tui/`).
+#### Fixed
+- **Core:** Emitted own `Event::ChatMessage` when a guest sends a chat message so frontends consistently render outgoing guest chat (`core/src/guest.rs`, `core/src/e2e.rs`).
+
+### 2026-11-28 — TUI Bug Fixes & Layout Polish (`94ea1e0`, `4594831`)
+#### Fixed
+- **TUI:** Resolved input handling, state synchronization, responsive layout, and terminal cleanup issues across screens and modals (PR #5).
+
+### 2026-11-06 — Ratatui TUI Frontend (`2a49d40`, `839c16b`)
+#### Added
+- **TUI (`tui/`):** Implemented full `ratatui` + `crossterm` terminal frontend (`soundlane-tui`) with Welcome, Host Setup, Join, Exchange, Dashboard, Modal, and Ended screens, theme support, and `--dump-screens` inspection output (PR #4).
+- **CI/CD:** Added TUI tests, clippy/fmt checks, Windows release binary (`soundlane-tui-windows-x64.exe`), and screen dump artifact.
+
+### 2026-11-02 — Initial Rust Core, CLI & CI (`17868f3`, `019e300`)
+#### Added
+- **Core (`core/`):** Initial Rust library (`soundlane-core`) implementing serverless WebRTC P2P audio streaming, per-process WASAPI (Windows) and PulseAudio/PipeWire (Linux) audio capture, Opus encoding/decoding, clock-synchronized playout buffering, invite/answer code codec (wire-compatible with the Python prototype), chat relay, peer permissions, host handoff, mock core, and end-to-end tests.
+- **CLI (`cli/`):** 1:1 Rust port of the original Python prototype terminal interface (`soundlane-cli`).
+- **Versioning & CI:** Added `--version` flag stamped by GitHub Actions, Windows release builds, and automatic rolling `latest` / tagged `v*` GitHub Releases.
