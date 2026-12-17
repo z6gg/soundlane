@@ -1,0 +1,109 @@
+import { Theme } from "theme.slint";
+import { MusicNoteIcon } from "icons.slint";
+
+export component AppLogo inherits Rectangle {
+    in property <string> kind: "generic";
+    in property <length> size: 24px;
+
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    if root.kind == "spotify": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/spotify.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "applemusic": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/applemusic.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "ytmusic": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/ytmusic.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "soundcloud": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/soundcloud.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "anghami": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/anghami.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "deezer": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/deezer.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "tidal": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/tidal.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "vlc": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/vlc.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "discord": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/discord.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "firefox": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/firefox.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "chrome": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/chrome.svg");
+        image-fit: contain;
+    }
+
+    if root.kind == "brave": Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("assets/apps/brave.svg");
+        image-fit: contain;
+    }
+
+    if root.kind != "spotify" && root.kind != "applemusic" && root.kind != "ytmusic" && root.kind != "soundcloud" && root.kind != "anghami" && root.kind != "deezer" && root.kind != "tidal" && root.kind != "vlc" && root.kind != "discord" && root.kind != "firefox" && root.kind != "chrome" && root.kind != "brave": Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.size * 0.27;
+        background: Theme.bg-elevated;
+
+        MusicNoteIcon {
+            icon-size: root.size * 0.56;
+            icon-color: Theme.text-primary;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}

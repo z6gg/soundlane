@@ -1,0 +1,235 @@
+import { Theme } from "theme.slint";
+import { SoundLaneLogo } from "brand.slint";
+import { AppLogo } from "app_icons.slint";
+import { FramelessTopBar, TextInputBox, StatusPill } from "components.slint";
+import { RadioIcon, HeadphonesIcon, ChevronRightIcon } from "icons.slint";
+
+component RoleActionCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> accent: false;
+    callback clicked();
+
+    height: 66px;
+    border-radius: 13px;
+    border-width: root.accent ? 1.5px : 1px;
+    border-color: ta.has-hover ? (root.accent ? Theme.neon : Theme.border-strong)
+        : (root.accent ? Theme.border-accent : Theme.border);
+    background: ta.pressed ? Theme.bg-hover : ta.has-hover ? Theme.bg-elevated : Theme.bg-input;
+    animate background { duration: 140ms; }
+    animate border-color { duration: 140ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: stretch;
+
+        Rectangle {
+            width: 38px;
+            height: 38px;
+            border-radius: 10px;
+            y: (parent.height - self.height) / 2;
+            background: root.accent ? Theme.neon : Theme.bg-elevated;
+
+            if root.accent: RadioIcon {
+                icon-size: 18px;
+                icon-color: Theme.on-neon;
+                x: 10px;
+                y: 10px;
+            }
+            if !root.accent: HeadphonesIcon {
+                icon-size: 18px;
+                icon-color: Theme.text-primary;
+                x: 10px;
+                y: 10px;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: root.subtitle;
+                font-size: 11px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            width: 16px;
+            background: transparent;
+            ChevronRightIcon {
+                icon-size: 15px;
+                icon-color: ta.has-hover ? Theme.text-primary : Theme.text-muted;
+                x: 0.5px;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+}
+
+export component WelcomeScreen inherits Rectangle {
+    in-out property <string> display-name;
+    in property <bool> mock-mode: false;
+
+    callback name-edited(string);
+    callback open-host();
+    callback open-join();
+    callback minimize();
+    callback close();
+
+    background: Theme.bg-canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        FramelessTopBar {
+            minimize => { root.minimize(); }
+            close => { root.close(); }
+
+            Rectangle {
+                width: 28px;
+                height: 4px;
+                border-radius: 2px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.bg-elevated;
+            }
+
+            if root.mock-mode: StatusPill {
+                label: "MOCK";
+                pill-bg: Theme.warn-bg;
+                pill-fg: Theme.warn-fg;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 6px;
+            padding-bottom: 20px;
+            alignment: space-between;
+
+            // Brand header
+            VerticalLayout {
+                padding-top: 8px;
+                spacing: 12px;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+                    SoundLaneLogo {
+                        compact: false;
+                    }
+                }
+
+                Text {
+                    text: "Listen together.";
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                }
+            }
+
+            // Main start card
+            Rectangle {
+                border-radius: 18px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-surface;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Display name";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                        }
+                        TextInputBox {
+                            text <=> root.display-name;
+                            placeholder: "Your name";
+                            edited(t) => { root.name-edited(t); }
+                        }
+                    }
+
+                    RoleActionCard {
+                        title: "Host a Room";
+                        subtitle: "Share your audio with friends";
+                        accent: true;
+                        clicked => { root.open-host(); }
+                    }
+
+                    RoleActionCard {
+                        title: "Join a Room";
+                        subtitle: "Listen with an invite code";
+                        accent: false;
+                        clicked => { root.open-join(); }
+                    }
+                }
+            }
+
+            // Supported music apps strip
+            VerticalLayout {
+                spacing: 8px;
+                alignment: center;
+
+                Text {
+                    text: "WORKS WITH YOUR APPS";
+                    font-size: 9px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        border-radius: 14px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg-surface;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 10px;
+                            alignment: center;
+
+                            AppLogo { kind: "spotify"; size: 22px; }
+                            AppLogo { kind: "applemusic"; size: 22px; }
+                            AppLogo { kind: "ytmusic"; size: 22px; }
+                            AppLogo { kind: "soundcloud"; size: 22px; }
+                            AppLogo { kind: "anghami"; size: 22px; }
+                            AppLogo { kind: "deezer"; size: 22px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

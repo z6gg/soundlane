@@ -1,0 +1,844 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SoundLaneLogo } from "brand.slint";
+import { AppLogo } from "app_icons.slint";
+import {
+    PrimaryButton,
+    SecondaryButton,
+    CircleIconButton,
+    ToggleSwitch,
+    StatusPill,
+} from "components.slint";
+import {
+    PlayPauseIcon,
+    PrevTrackIcon,
+    NextTrackIcon,
+    VolumeIcon,
+    VolumeMuteIcon,
+    PlusIcon,
+    LeaveIcon,
+    RefreshIcon,
+    CopyIcon,
+    CheckIcon,
+    LockIcon,
+    UnlockIcon,
+    CloseIcon,
+    MinimizeIcon,
+    ChevronUpIcon,
+    ChevronDownIcon,
+} from "icons.slint";
+
+export struct PeerRow {
+    id: int,
+    name: string,
+    state: string,
+    can-media: bool,
+}
+
+export component DashboardScreen inherits Rectangle {
+    in property <bool> is-host: false;
+    in property <string> room-code: "";
+    in property <bool> room-locked: false;
+    in property <bool> room-code-copied: false;
+    in property <string> active-app-name: "Audio";
+    in property <string> active-app-kind: "generic";
+    in property <string> track-title: "";
+    in property <string> track-artist: "";
+    in property <image> track-art;
+    in property <bool> has-track-art: false;
+    in property <bool> sync-drawer-open: false;
+    in property <int> volume: 100;
+    in property <bool> can-media-control: false;
+    in property <[float]> wave-bars: [
+        0.2, 0.3, 0.4, 0.3, 0.5, 0.6, 0.4, 0.6, 0.7, 0.5,
+        0.7, 0.8, 0.6, 0.5, 0.6, 0.5, 0.4, 0.5, 0.3, 0.2
+    ];
+
+    in property <[PeerRow]> peers;
+
+    // Sync drawer telemetry
+    in property <string> rtt-text: "--";
+    in property <string> offset-text: "--";
+    in property <string> sync-error-text: "--";
+    in property <string> buffer-text: "--";
+    in property <string> counters-text: "Frames 0 · Resyncs 0 · Gaps 0";
+    in property <int> trim-ms: 0;
+
+    callback toggle-sync-drawer();
+    callback volume-changed(int);
+    callback prev-track();
+    callback play-pause();
+    callback next-track();
+    callback open-add-invite();
+    callback copy-room-code();
+    callback toggle-room-lock();
+    callback regenerate-room-code();
+    callback request-leave();
+    callback toggle-peer-media(int);
+    callback request-kick(int);
+    callback refresh-sync();
+    callback adjust-trim(int);
+    callback minimize();
+    callback close();
+
+    background: Theme.bg-canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // 1. Frameless Room Header (48px, natively draggable via WindowMoveArea)
+        Rectangle {
+            height: 48px;
+            background: Theme.bg-surface;
+
+            WindowMoveArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        SoundLaneLogo {
+                            compact: true;
+                        }
+                    }
+
+                    StatusPill {
+                        label: root.is-host ? "HOST" : "GUEST";
+                        pill-bg: Theme.neon;
+                        pill-fg: Theme.on-neon;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    if root.is-host: CircleIconButton {
+                        size: 26px;
+                        accent: true;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.open-add-invite(); }
+                        PlusIcon {
+                            icon-size: 13px;
+                            icon-color: Theme.on-neon;
+                            x: 6.5px;
+                            y: 6.5px;
+                        }
+                    }
+
+                    CircleIconButton {
+                        size: 26px;
+                        danger: true;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.request-leave(); }
+                        LeaveIcon {
+                            icon-size: 13px;
+                            icon-color: Theme.danger;
+                            x: 6.5px;
+                            y: 6.5px;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 1px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        background: Theme.border;
+                    }
+
+                    CircleIconButton {
+                        size: 26px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.minimize(); }
+                        MinimizeIcon {
+                            icon-size: 12px;
+                            icon-color: Theme.text-secondary;
+                            x: 7px;
+                            y: 7px;
+                        }
+                    }
+
+                    CircleIconButton {
+                        size: 26px;
+                        danger: true;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.close(); }
+                        CloseIcon {
+                            icon-size: 12px;
+                            icon-color: Theme.text-secondary;
+                            x: 7px;
+                            y: 7px;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // 2. Compact Deck Body
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 10px;
+
+            // 2a. COMPACT NOW PLAYING + BOLDER SOUND-REACTIVE VOLUME-LINKED WAVEFORM DECK
+            Rectangle {
+                border-radius: 16px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-surface;
+
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 12px;
+                    padding-bottom: 10px;
+                    spacing: 10px;
+
+                    // Row 1: App logo + name on left, compact Transport on right
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 10px;
+                            alignment: stretch;
+
+                            if root.has-track-art: Rectangle {
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 9px;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                clip: true;
+                                y: (parent.height - self.height) / 2;
+
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.track-art;
+                                    image-fit: cover;
+                                }
+                            }
+
+                            if !root.has-track-art: AppLogo {
+                                kind: root.active-app-kind;
+                                size: 32px;
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: root.track-title != "" ? root.track-title : root.active-app-name;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    overflow: elide;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    alignment: stretch;
+                                    Rectangle {
+                                        width: 5px;
+                                        height: 5px;
+                                        border-radius: 2.5px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: Theme.neon;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: root.track-artist != ""
+                                            ? (root.track-artist + " · " + root.active-app-name)
+                                            : root.track-title != ""
+                                                ? root.active-app-name
+                                                : "Live";
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+
+                            CircleIconButton {
+                                size: 28px;
+                                enabled: root.can-media-control;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.prev-track(); }
+                                PrevTrackIcon {
+                                    icon-size: 12px;
+                                    icon-color: root.can-media-control ? Theme.text-primary : Theme.text-muted;
+                                    x: 8px;
+                                    y: 8px;
+                                }
+                            }
+
+                            CircleIconButton {
+                                size: 36px;
+                                accent: root.can-media-control;
+                                enabled: root.can-media-control;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.play-pause(); }
+                                PlayPauseIcon {
+                                    icon-size: 15px;
+                                    icon-color: root.can-media-control ? Theme.on-neon : Theme.text-muted;
+                                    x: 10.5px;
+                                    y: 10.5px;
+                                }
+                            }
+
+                            CircleIconButton {
+                                size: 28px;
+                                enabled: root.can-media-control;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.next-track(); }
+                                NextTrackIcon {
+                                    icon-size: 12px;
+                                    icon-color: root.can-media-control ? Theme.text-primary : Theme.text-muted;
+                                    x: 8px;
+                                    y: 8px;
+                                }
+                            }
+                        }
+                    }
+
+                    // Row 2: Unified Interactive Sound-Reactive Volume Waveform (no separate slider needed!)
+                    Rectangle {
+                        height: 44px;
+                        border-radius: 12px;
+                        background: Theme.bg-input;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            alignment: stretch;
+
+                            // Click speaker icon to quick-mute / restore 100%
+                            Rectangle {
+                                width: 18px;
+                                background: transparent;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.volume-changed(root.volume > 0 ? 0 : 100);
+                                    }
+                                }
+                                if root.volume > 0: VolumeIcon {
+                                    icon-size: 14px;
+                                    icon-color: Theme.text-secondary;
+                                    x: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                if root.volume == 0: VolumeMuteIcon {
+                                    icon-size: 14px;
+                                    icon-color: Theme.text-muted;
+                                    x: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+
+                            // 20 bold audio-reactive bars — drag or click directly across them to control volume!
+                            wave-track := Rectangle {
+                                horizontal-stretch: 1;
+                                background: transparent;
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                            if (wave-track.width > 0px) {
+                                                if (round(clamp(self.mouse-x / wave-track.width, 0.0, 1.0) * 100.0) != root.volume) {
+                                                    root.volume-changed(round(clamp(self.mouse-x / wave-track.width, 0.0, 1.0) * 100.0));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 2px;
+                                    padding-right: 2px;
+                                    alignment: space-between;
+
+                                    for amp[idx] in root.wave-bars: Rectangle {
+                                        property <bool> bar-on: root.volume > idx * 5;
+                                        width: 6px;
+                                        height: bar-on
+                                            ? clamp((7.0 + amp * 25.0) * 1px, 7px, 32px)
+                                            : clamp((6.0 + amp * 5.0) * 1px, 6px, 11px);
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: bar-on ? Theme.wave-on : Theme.wave-off;
+
+                                        animate height { duration: 75ms; easing: ease-out-quad; }
+                                        animate background { duration: 140ms; easing: ease-out-quad; }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: 32px;
+                                text: root.volume + "%";
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: Theme.text-secondary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2a-bis. COMPACT REUSABLE ROOM CODE BAR (Host with signalling)
+            if root.is-host && root.room-code != "": Rectangle {
+                height: 44px;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-surface;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    TouchArea {
+                        horizontal-stretch: 1;
+                        mouse-cursor: pointer;
+                        clicked => { root.copy-room-code(); }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: root.room-locked ? "LOCKED" : "ROOM";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: root.room-locked ? Theme.warn-fg : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.room-code;
+                                font-size: 15px;
+                                font-weight: 700;
+                                letter-spacing: 1.2px;
+                                color: root.room-locked ? Theme.text-muted : Theme.live-fg;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        CircleIconButton {
+                            size: 26px;
+                            accent: root.room-code-copied;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.copy-room-code(); }
+                            if root.room-code-copied: CheckIcon {
+                                icon-size: 13px;
+                                icon-color: Theme.on-neon;
+                                x: 6.5px;
+                                y: 6.5px;
+                            }
+                            if !root.room-code-copied: CopyIcon {
+                                icon-size: 13px;
+                                icon-color: Theme.text-primary;
+                                x: 6.5px;
+                                y: 6.5px;
+                            }
+                        }
+
+                        CircleIconButton {
+                            size: 26px;
+                            danger: root.room-locked;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.toggle-room-lock(); }
+                            if root.room-locked: LockIcon {
+                                icon-size: 13px;
+                                icon-color: Theme.danger;
+                                x: 6.5px;
+                                y: 6.5px;
+                            }
+                            if !root.room-locked: UnlockIcon {
+                                icon-size: 13px;
+                                icon-color: Theme.text-secondary;
+                                x: 6.5px;
+                                y: 6.5px;
+                            }
+                        }
+
+                        CircleIconButton {
+                            size: 26px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.regenerate-room-code(); }
+                            RefreshIcon {
+                                icon-size: 12px;
+                                icon-color: Theme.text-secondary;
+                                x: 7px;
+                                y: 7px;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2b. DEDICATED LISTENERS / PEERS CARD (spacious, zero tab clutter!)
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 16px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-surface;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: root.is-host
+                                ? (root.peers.length > 0 ? "Listeners (" + root.peers.length + ")" : "Listeners")
+                                : "Room";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                        if root.is-host && root.peers.length > 0: Text {
+                            text: "Media control";
+                            font-size: 10px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            spacing: 7px;
+                            padding-right: 4px;
+                            alignment: start;
+
+                            if root.peers.length == 0: Rectangle {
+                                height: 120px;
+                                background: transparent;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 5px;
+                                    Text {
+                                        text: root.is-host
+                                            ? "No listeners yet"
+                                            : "Listening in sync";
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.is-host
+                                            ? (root.room-code != ""
+                                                ? "Share room code " + root.room-code + " to invite friends."
+                                                : "Invite a friend to start listening together.")
+                                            : (root.can-media-control
+                                                ? "You can control Play/Pause and skip tracks."
+                                                : "Ask the host to enable Media controls if needed.");
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            for peer in root.peers: Rectangle {
+                                height: 42px;
+                                border-radius: 11px;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                background: Theme.bg-input;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        Rectangle {
+                                            width: 7px;
+                                            height: 7px;
+                                            border-radius: 3.5px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: Theme.neon;
+                                        }
+
+                                        Text {
+                                            text: peer.name;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    if root.is-host: HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: end;
+
+                                        ToggleSwitch {
+                                            checked: peer.can-media;
+                                            y: (parent.height - self.height) / 2;
+                                            toggled(_) => { root.toggle-peer-media(peer.id); }
+                                        }
+
+                                        CircleIconButton {
+                                            size: 24px;
+                                            danger: true;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.request-kick(peer.id); }
+                                            CloseIcon {
+                                                icon-size: 11px;
+                                                icon-color: Theme.text-muted;
+                                                x: 6.5px;
+                                                y: 6.5px;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.is-host: PrimaryButton {
+                        height: 36px;
+                        label: "+ Invite a friend";
+                        clicked => { root.open-add-invite(); }
+                    }
+                }
+            }
+
+            // 2c. SMOOTH CLICK-TO-SLIDE-UP SYNC & AUDIO HEALTH DRAWER
+            Rectangle {
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: root.sync-drawer-open ? Theme.border-accent : Theme.border;
+                background: Theme.bg-surface;
+                animate border-color { duration: 200ms; easing: ease-out-quad; }
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 0px;
+
+                    // Clickable handle bar
+                    Rectangle {
+                        height: 22px;
+                        background: transparent;
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-sync-drawer(); }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 7px;
+                                alignment: start;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: Theme.neon;
+                                }
+                                Text {
+                                    text: root.sync-drawer-open ? "Sync & Audio Health" : "Synced";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                                if !root.sync-drawer-open && root.rtt-text != "--": Text {
+                                    text: "·  " + root.rtt-text;
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                if !root.sync-drawer-open: Text {
+                                    text: "Details";
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                if !root.sync-drawer-open: ChevronUpIcon {
+                                    icon-size: 13px;
+                                    icon-color: Theme.text-secondary;
+                                    y: 4.5px;
+                                }
+                                if root.sync-drawer-open: ChevronDownIcon {
+                                    icon-size: 13px;
+                                    icon-color: Theme.text-secondary;
+                                    y: 4.5px;
+                                }
+                            }
+                        }
+                    }
+
+                    // Smoothly animated slide-up tray content
+                    Rectangle {
+                        height: root.sync-drawer-open ? (root.is-host ? 78px : 114px) : 0px;
+                        opacity: root.sync-drawer-open ? 1.0 : 0.0;
+                        clip: true;
+                        background: transparent;
+                        animate height { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                        animate opacity { duration: 200ms; easing: ease-out-quad; }
+
+                        VerticalLayout {
+                            padding-top: 8px;
+                            padding-bottom: 3px;
+                            spacing: 8px;
+
+                            Rectangle {
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                background: Theme.bg-input;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        spacing: 1px;
+                                        Text { text: "RTT"; font-size: 9px; font-weight: 700; color: Theme.text-muted; }
+                                        Text { text: root.rtt-text; font-size: 11px; font-weight: 600; color: Theme.text-primary; }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 1px;
+                                        Text { text: "SYNC"; font-size: 9px; font-weight: 700; color: Theme.text-muted; }
+                                        Text { text: root.sync-error-text; font-size: 11px; font-weight: 600; color: Theme.text-primary; }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 1px;
+                                        Text { text: "BUF"; font-size: 9px; font-weight: 700; color: Theme.text-muted; }
+                                        Text { text: root.buffer-text; font-size: 11px; font-weight: 600; color: Theme.text-primary; }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 1px;
+                                        Text { text: "OFFSET"; font-size: 9px; font-weight: 700; color: Theme.text-muted; }
+                                        Text { text: root.offset-text; font-size: 11px; font-weight: 600; color: Theme.text-primary; }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: root.counters-text;
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                CircleIconButton {
+                                    size: 22px;
+                                    clicked => { root.refresh-sync(); }
+                                    RefreshIcon {
+                                        icon-size: 11px;
+                                        icon-color: Theme.text-secondary;
+                                        x: 5.5px;
+                                        y: 5.5px;
+                                    }
+                                }
+                            }
+
+                            if !root.is-host: HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 6px;
+                                Text {
+                                    text: "Trim: " + (root.trim-ms >= 0 ? "+" : "") + root.trim-ms + " ms";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SecondaryButton {
+                                        width: 56px;
+                                        height: 26px;
+                                        label: "-10 ms";
+                                        clicked => { root.adjust-trim(-10); }
+                                    }
+                                    SecondaryButton {
+                                        width: 56px;
+                                        height: 26px;
+                                        label: "+10 ms";
+                                        clicked => { root.adjust-trim(10); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

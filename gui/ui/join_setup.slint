@@ -1,0 +1,202 @@
+import { Theme } from "theme.slint";
+import {
+    FramelessTopBar,
+    PrimaryButton,
+    SecondaryButton,
+    CircleIconButton,
+    IconButton,
+    TextInputBox,
+} from "components.slint";
+import { BackIcon, PasteIcon } from "icons.slint";
+
+export component JoinSetupScreen inherits Rectangle {
+    in-out property <string> invite-code;
+    in-out property <string> display-name;
+    in property <int> trim-ms: 0;
+    in property <string> error-text;
+
+    callback back();
+    callback invite-edited(string);
+    callback paste-invite();
+    callback name-edited(string);
+    callback adjust-trim(int);
+    callback submit();
+    callback minimize();
+    callback close();
+
+    background: Theme.bg-canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        FramelessTopBar {
+            surface-fill: true;
+            minimize => { root.minimize(); }
+            close => { root.close(); }
+
+            CircleIconButton {
+                size: 26px;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.back(); }
+                BackIcon {
+                    icon-size: 13px;
+                    icon-color: Theme.text-primary;
+                    x: 6.5px;
+                    y: 6.5px;
+                }
+            }
+
+            Text {
+                text: "Join a Room";
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 16px;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 14px;
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Room code or invite";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        TextInputBox {
+                            horizontal-stretch: 1;
+                            text <=> root.invite-code;
+                            placeholder: "e.g. K7M-4QP or O-...";
+                            edited(t) => { root.invite-edited(t); }
+                            accepted(_) => { root.submit(); }
+                        }
+                        IconButton {
+                            size: 38px;
+                            clicked => { root.paste-invite(); }
+                            PasteIcon {
+                                icon-size: 15px;
+                                icon-color: Theme.text-primary;
+                                x: 11.5px;
+                                y: 11.5px;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Display name";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                    }
+                    TextInputBox {
+                        text <=> root.display-name;
+                        placeholder: "Your name";
+                        edited(t) => { root.name-edited(t); }
+                        accepted(_) => { root.submit(); }
+                    }
+                }
+
+                Rectangle {
+                    border-radius: 14px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.bg-surface;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Sync trim";
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                }
+                                Text {
+                                    text: "Offset Bluetooth headphone delay";
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                }
+                            }
+                            Text {
+                                text: (root.trim-ms >= 0 ? "+" : "") + root.trim-ms + " ms";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            SecondaryButton {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                label: "-50";
+                                clicked => { root.adjust-trim(-50); }
+                            }
+                            SecondaryButton {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                label: "-10";
+                                clicked => { root.adjust-trim(-10); }
+                            }
+                            SecondaryButton {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                label: "+10";
+                                clicked => { root.adjust-trim(10); }
+                            }
+                            SecondaryButton {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                label: "+50";
+                                clicked => { root.adjust-trim(50); }
+                            }
+                        }
+                    }
+                }
+
+                if root.error-text != "": Rectangle {
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    background: Theme.danger-soft;
+                    HorizontalLayout {
+                        padding: 10px;
+                        Text {
+                            text: root.error-text;
+                            font-size: 12px;
+                            color: Theme.danger-text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            PrimaryButton {
+                label: "Join Room";
+                clicked => { root.submit(); }
+            }
+        }
+    }
+}

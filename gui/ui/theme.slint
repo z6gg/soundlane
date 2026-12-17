@@ -1,0 +1,59 @@
+import "./fonts/GoogleSansFlex-Regular.ttf";
+import "./fonts/GoogleSansFlex-Medium.ttf";
+import "./fonts/GoogleSansFlex-SemiBold.ttf";
+import "./fonts/GoogleSansFlex-Bold.ttf";
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+
+    // Surfaces — follows system: Dark #1D1D20 | Light Chalk White #F5F4EF
+    out property <color> bg-canvas: root.is-dark ? #1D1D20 : #F5F4EF;
+    out property <color> bg-surface: root.is-dark ? #141416 : #FFFFFF;
+    out property <color> bg-elevated: root.is-dark ? #25252A : #EAE8E0;
+    out property <color> bg-hover: root.is-dark ? #303038 : #DFDDD4;
+    out property <color> bg-input: root.is-dark ? #18181C : #FAF9F5;
+    out property <color> bg-modal: root.is-dark ? #222227 : #FFFFFF;
+    out property <color> bg-tint-accent: root.is-dark ? #252A17 : #EFF8C6;
+    out property <color> scrim: root.is-dark ? #070709CC : #14141688;
+    out property <color> modal-shadow: root.is-dark ? #000000AA : #14141638;
+
+    // Borders
+    out property <color> border: root.is-dark ? #2D2D33 : #E2E0D8;
+    out property <color> border-strong: root.is-dark ? #3E3E47 : #CBC8BE;
+    out property <color> border-accent: root.is-dark ? #526318 : #B3D900;
+    out property <color> border-focus: root.is-dark ? #CCFF00 : #141416;
+
+    // Typography
+    out property <color> text-primary: root.is-dark ? #F5F5F7 : #141416;
+    out property <color> text-secondary: root.is-dark ? #A1A1AA : #52525B;
+    out property <color> text-muted: root.is-dark ? #71717A : #787882;
+
+    // Brand — SoundLane Neon Yellow
+    out property <color> neon: #CCFF00;
+    out property <color> neon-hover: #D9FF33;
+    out property <color> neon-pressed: #B8E600;
+    out property <color> on-neon: #141416;
+    out property <color> logo-pill: #141416;
+    out property <color> wave-on: root.is-dark ? #CCFF00 : #88B000;
+    out property <color> wave-off: root.is-dark ? #2B2B32 : #E2E0D7;
+
+    // Semantic feedback
+    out property <color> danger: root.is-dark ? #EF4444 : #DC2626;
+    out property <color> danger-hover: root.is-dark ? #DC2626 : #B91C1C;
+    out property <color> danger-soft: root.is-dark ? #2C1518 : #FEF2F2;
+    out property <color> danger-text: root.is-dark ? #FCA5A5 : #991B1B;
+
+    out property <color> warn-bg: root.is-dark ? #2B2412 : #FFFBEB;
+    out property <color> warn-fg: root.is-dark ? #FCD34D : #92400E;
+
+    out property <color> live-bg: root.is-dark ? #1D2B12 : #ECFDF5;
+    out property <color> live-fg: root.is-dark ? #CCFF00 : #065F46;
+
+    // Radii
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 12px;
+    out property <length> radius-lg: 16px;
+    out property <length> radius-shell: 22px;
+    out property <length> radius-pill: 999px;
+}

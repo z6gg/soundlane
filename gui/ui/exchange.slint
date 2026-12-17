@@ -1,0 +1,392 @@
+import { Theme } from "theme.slint";
+import { AppLogo } from "app_icons.slint";
+import {
+    FramelessTopBar,
+    PrimaryButton,
+    SecondaryButton,
+    TextInputBox,
+} from "components.slint";
+import { CopyIcon, CheckIcon, PasteIcon } from "icons.slint";
+
+component StepPill inherits Rectangle {
+    in property <string> num;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> done: false;
+
+    height: 26px;
+    border-radius: 13px;
+    background: root.active ? Theme.neon
+        : root.done ? Theme.bg-tint-accent
+        : Theme.bg-surface;
+    border-width: 1px;
+    border-color: root.active ? Theme.neon
+        : root.done ? Theme.border-accent
+        : Theme.border;
+    animate background, border-color { duration: 200ms; easing: ease-out-quad; }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: center;
+
+        if root.done && !root.active: CheckIcon {
+            icon-size: 11px;
+            icon-color: Theme.wave-on;
+            y: (parent.height - self.height) / 2;
+        }
+        if !root.done || root.active: Text {
+            text: root.num;
+            font-size: 10px;
+            font-weight: 700;
+            color: root.active ? Theme.on-neon : Theme.text-muted;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: root.active ? 700 : 600;
+            color: root.active ? Theme.on-neon : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component CopyCodeButton inherits Rectangle {
+    in property <bool> copied: false;
+    in property <bool> enabled: true;
+    in property <string> idle-label: "Copy invite code";
+    callback clicked();
+
+    height: 38px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: root.copied ? Theme.border-accent : (ta.has-hover && root.enabled ? Theme.neon : Theme.border);
+    background: !root.enabled ? Theme.bg-elevated
+        : root.copied ? Theme.bg-tint-accent
+        : ta.pressed ? Theme.neon-pressed
+        : ta.has-hover ? Theme.neon-hover
+        : Theme.neon;
+    animate background, border-color { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 7px;
+
+        if root.copied: CheckIcon {
+            icon-size: 14px;
+            icon-color: Theme.wave-on;
+            y: (parent.height - self.height) / 2;
+        }
+        if !root.copied: CopyIcon {
+            icon-size: 14px;
+            icon-color: root.enabled ? Theme.on-neon : Theme.text-muted;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.copied ? "Copied to clipboard" : root.idle-label;
+            font-size: 13px;
+            font-weight: 700;
+            color: !root.enabled ? Theme.text-muted
+                : root.copied ? Theme.text-primary
+                : Theme.on-neon;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ExchangeScreen inherits Rectangle {
+    in property <bool> is-host: true;
+    in property <string> active-app-name;
+    in property <string> active-app-kind: "generic";
+    in property <string> outgoing-code;
+    in property <string> outgoing-preview;
+    in property <bool> code-copied: false;
+    in-out property <string> answer-input;
+    in property <string> error-text;
+
+    callback copy-code();
+    callback answer-edited(string);
+    callback paste-answer();
+    callback submit-answer();
+    callback cancel();
+    callback minimize();
+    callback close();
+
+    property <bool> step1-ready: root.outgoing-code != "";
+    property <bool> step2-ready: root.answer-input != "";
+
+    background: Theme.bg-canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        FramelessTopBar {
+            surface-fill: true;
+            minimize => { root.minimize(); }
+            close => { root.close(); }
+
+            if root.is-host: AppLogo {
+                kind: root.active-app-kind;
+                size: 20px;
+                y: (parent.height - self.height) / 2;
+            }
+
+            Text {
+                text: root.is-host ? "Invite a Friend" : "Send Reply Code";
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 16px;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 14px;
+
+                // Visual 2-step progress indicator
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: center;
+
+                    StepPill {
+                        num: "1";
+                        label: root.is-host ? "Share code" : "Send reply";
+                        active: !root.code-copied && !root.step2-ready;
+                        done: root.code-copied || root.step2-ready;
+                    }
+
+                    Rectangle {
+                        width: 18px;
+                        height: 2px;
+                        border-radius: 1px;
+                        y: (parent.height - self.height) / 2;
+                        background: root.code-copied || root.step2-ready ? Theme.border-accent : Theme.border;
+                        animate background { duration: 220ms; }
+                    }
+
+                    StepPill {
+                        num: "2";
+                        label: root.is-host ? "Paste reply" : "Wait for host";
+                        active: root.code-copied || root.step2-ready;
+                        done: false;
+                    }
+                }
+
+                // Step 1: Outgoing code card (clean preview + prominent 1-click Copy)
+                Rectangle {
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: root.code-copied ? Theme.border-accent : Theme.border;
+                    background: Theme.bg-surface;
+                    animate border-color { duration: 220ms; }
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        Text {
+                            text: root.is-host ? "Your invite code" : "Your reply code";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                        }
+
+                        Text {
+                            text: root.is-host
+                                ? "Send this to your friend so they can join " + root.active-app-name + "."
+                                : "Send this back to the host to finish connecting.";
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle {
+                            height: 36px;
+                            border-radius: 10px;
+                            background: Theme.bg-input;
+                            border-width: 1px;
+                            border-color: Theme.border;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: space-between;
+
+                                Text {
+                                    text: root.step1-ready ? root.outgoing-preview : "Generating code...";
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: root.step1-ready ? Theme.text-primary : Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if root.step1-ready: Text {
+                                    text: "Ready";
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: Theme.wave-on;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        CopyCodeButton {
+                            enabled: root.step1-ready;
+                            copied: root.code-copied;
+                            idle-label: root.is-host ? "Copy invite code" : "Copy reply code";
+                            clicked => { root.copy-code(); }
+                        }
+                    }
+                }
+
+                // Step 2: Host pastes friend's reply OR Guest waits
+                if root.is-host: Rectangle {
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: root.step2-ready ? Theme.border-accent : Theme.border;
+                    background: Theme.bg-surface;
+                    animate border-color { duration: 200ms; }
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "Friend's reply code";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            TextInputBox {
+                                horizontal-stretch: 1;
+                                text <=> root.answer-input;
+                                placeholder: "Paste reply code here";
+                                edited(t) => { root.answer-edited(t); }
+                                accepted(_) => { root.submit-answer(); }
+                            }
+
+                            Rectangle {
+                                width: 72px;
+                                height: 38px;
+                                border-radius: Theme.radius-md;
+                                border-width: 1px;
+                                border-color: p-ta.has-hover ? Theme.border-strong : Theme.border;
+                                background: p-ta.pressed ? Theme.bg-hover : p-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                                animate background, border-color { duration: 150ms; }
+
+                                p-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.paste-answer(); }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 5px;
+                                    PasteIcon {
+                                        icon-size: 13px;
+                                        icon-color: Theme.text-primary;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                    Text {
+                                        text: "Paste";
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !root.is-host: Rectangle {
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.bg-surface;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                y: (parent.height - self.height) / 2;
+                                background: Theme.neon;
+                            }
+                            Text {
+                                text: "Waiting for host to connect...";
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+                        }
+                        Text {
+                            text: "Playback starts automatically once they paste your reply code.";
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if root.error-text != "": Rectangle {
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    background: Theme.danger-soft;
+                    HorizontalLayout {
+                        padding: 10px;
+                        Text {
+                            text: root.error-text;
+                            font-size: 12px;
+                            color: Theme.danger-text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                SecondaryButton {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    label: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                if root.is-host: PrimaryButton {
+                    horizontal-stretch: 2;
+                    label: "Connect";
+                    enabled: root.step1-ready && root.step2-ready;
+                    clicked => { root.submit-answer(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,43 @@
+import "./fonts/FredokaOne-Regular.ttf";
+import { Theme } from "theme.slint";
+
+export component SoundLaneLogo inherits Rectangle {
+    in property <bool> compact: false;
+
+    property <[int]> bars: [9, 11, 12, 10, 11, 12, 9, 12, 16, 16, 11, 9, 12, 11, 9];
+    property <length> bar-w: root.compact ? 2.8px : 5.2px;
+    property <length> bar-gap: root.compact ? 1.8px : 3.5px;
+
+    background: Theme.is-dark ? transparent : Theme.logo-pill;
+    border-radius: root.compact ? 8px : 15px;
+
+    VerticalLayout {
+        padding-left: Theme.is-dark ? 0px : (root.compact ? 8px : 16px);
+        padding-right: Theme.is-dark ? 0px : (root.compact ? 8px : 16px);
+        padding-top: Theme.is-dark ? 0px : (root.compact ? 3px : 9px);
+        padding-bottom: Theme.is-dark ? 0px : (root.compact ? 4px : 11px);
+        spacing: root.compact ? 2px : 4px;
+        alignment: center;
+
+        Text {
+            text: "soundlane";
+            font-family: "Fredoka One";
+            font-size: root.compact ? 15px : 29px;
+            color: Theme.neon;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: root.bar-gap;
+
+            for h in root.bars: Rectangle {
+                width: root.bar-w;
+                height: root.compact ? (h * 0.48px) : (h * 0.92px);
+                border-radius: root.bar-w;
+                background: Theme.neon;
+                y: 0px;
+            }
+        }
+    }
+}

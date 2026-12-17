@@ -6,18 +6,28 @@ WebRTC data channels and the "signalling" is one short code pasted each way.
 
 ```
 soundlane/
-├─ core/   library: WebRTC, audio capture, Opus, sync, chat, invites, handoff  (Rust)
-├─ cli/    terminal screen, 1:1 port of the original Python prototype            (Rust)
-├─ gui/    Slint app           (not created yet - owner: gui dev)
-└─ tui/    ratatui + crossterm (not created yet - owner: tui dev)
+├─ core/   library: WebRTC, signalling, audio capture, Opus, sync, invites, handoff        (Rust)
+├─ cli/    terminal client, 1:1 port of the original Python prototype                     (Rust)
+└─ gui/    cross-platform desktop app built with Slint (Windows & Linux)                  (Rust)
 ```
 
+*(A `tui/` crate previously existed in git history and has been removed/shelved for now; do not reference or build `soundlane-tui`.)*
+
 The original Python prototype was the behaviour reference for the CLI.
+
+## Multi-Chat Coordination
+
+Active development is split across three chats:
+- **Back-end chat:** owns `core/` and `cli/` (and `docs/` backend specs).
+- **GUI chat:** owns `gui/`.
+- **General chat:** owns repo-wide overview, `Cargo.toml` workspace config, `.github/workflows/`, `AGENTS.md`, `CHANGELOG.md`, and cross-track coordination.
+
+Keep changes scoped to your chat's folder and avoid modifying `core/src/api.rs` in breaking ways without coordinating across tracks.
 
 ## Hard rules
 
 1. **Frontends never contain networking or audio logic.** No `webrtc`, `cpal`, `opus`,
-   `wasapi` dependency in `cli/`, `gui/` or `tui/`. They depend on `soundlane-core` only,
+   `wasapi` dependency in `cli/` or `gui/`. They depend on `soundlane-core` only,
    send `Command`s and react to `Event`s.
 2. The API is `core/src/api.rs` (+ `CoreHandle` in `core/src/lib.rs`). It is frozen:
    adding a variant/field is fine, renaming/removing/changing meaning is a breaking change
@@ -37,7 +47,7 @@ while let Some(ev) = core.recv() { /* or try_recv() / recv_timeout() from a UI t
 ```
 
 `CoreHandle` is channel-based and thread-agnostic: `send` never blocks, events can be
-polled from a Slint timer, a ratatui loop or a blocking thread.
+polled from a Slint timer or a blocking thread.
 
 ### The mock
 `soundlane_core::mock::spawn()` returns the same `CoreHandle`, answers every command with
@@ -49,7 +59,6 @@ screen against it first, then change one line to `spawn()`.
   -> `SubmitAnswer(answer)` -> `PeerJoined`
 - guest: `Join{invite}` -> `AnswerReady{code}` (send back to host) -> `Connected`, then
   `Latency` about once a second
-- chat: `SendChat` / `ChatMessage` (host relays between guests)
 - permissions: host `Allow/Deny{peer, stream|media}`; guest gets `PermissionChanged`
 - handoff: host `Handoff(id)` -> that guest gets `HandoffRequested` -> `AcceptHandoff(source)`
   or `DeclineHandoff` -> everyone gets `RoleChanged`, or `HandoffStatus` explains the abort
@@ -66,8 +75,8 @@ screen against it first, then change one line to `spawn()`.
 
 - unit tests: invite codes, clock sync, playout buffer, Opus, protocol framing
 - `core/src/e2e.rs`: several real cores in one process over real WebRTC (LAN address), driven
-  only via Command/Event, with a synthetic sine source: join, chat, audio flow, permissions,
-  guest streaming, handoff (accepted and declined), bad codes.
+  only via Command/Event, with a synthetic sine source: join, audio flow, permissions,
+  guest streaming, handoff (accepted and declined), room codes, bad codes.
   Needs a non-loopback network interface.
 
 When you change `core/`, add or extend a test there; frontends rely on it staying stable.

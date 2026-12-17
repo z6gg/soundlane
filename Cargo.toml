@@ -1,8 +1,17 @@
 [workspace]
 resolver = "2"
-members = ["core", "cli", "tui"]
-# gui/ (Slint) will be added here by its owner.
+members = ["core", "cli", "gui"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/z6gg/soundlane"
+
+# Keep Windows debug artifacts and link times small: line tables for workspace
+# crates (for readable backtraces) and no debug info for third-party deps.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -38,11 +38,11 @@ jobs:
         # end-to-end tests need a network interface and sound devices are not required
         run: cargo test --workspace -- --test-threads=1
 
-      - name: Format check (tui)
-        run: cargo fmt -p soundlane-tui -- --check
+      - name: Format check (gui)
+        run: cargo fmt -p soundlane-gui -- --check
 
-      - name: Clippy (tui)
-        run: cargo clippy -p soundlane-tui --all-targets --no-deps -- -D warnings
+      - name: Clippy (workspace)
+        run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
 
       - name: Build release binary
         run: cargo build --release -p soundlane-cli
@@ -56,31 +56,67 @@ jobs:
           name: ${{ env.ASSET }}
           path: ${{ env.ASSET }}
 
-      - name: Build release binary (tui)
-        run: cargo build --release -p soundlane-tui
+      - name: Build release binary (gui)
+        run: cargo build --release -p soundlane-gui
 
-      - name: Name the tui binary
+      - name: Name the gui binary
         shell: bash
-        run: cp "target/release/soundlane-tui.exe" "soundlane-tui-windows-x64.exe"
+        run: cp "target/release/soundlane-gui.exe" "soundlane-gui-windows-x64.exe"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: soundlane-tui-windows-x64.exe
-          path: soundlane-tui-windows-x64.exe
+          name: soundlane-gui-windows-x64.exe
+          path: soundlane-gui-windows-x64.exe
 
-      - name: Dump screens (tui)
-        shell: bash
-        run: ./target/release/soundlane-tui.exe --dump-screens > tui-screens.txt
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux audio & windowing dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config cmake libasound2-dev \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libegl1-mesa-dev
+
+      - name: Stamp the version into the binary
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
+          fi
+          echo "SOUNDLANE_VERSION=$V" >> "$GITHUB_ENV"
+          echo "building soundlane-gui $V (linux)"
+
+      - name: Test (gui)
+        run: cargo test -p soundlane-gui
+
+      - name: Format check (gui)
+        run: cargo fmt -p soundlane-gui -- --check
+
+      - name: Clippy (gui)
+        run: cargo clippy -p soundlane-gui --all-targets --no-deps -- -D warnings
+
+      - name: Build release binary (gui)
+        run: cargo build --release -p soundlane-gui
+
+      - name: Name the gui binary (linux)
+        run: cp "target/release/soundlane-gui" "soundlane-gui-linux-x64"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: tui-screens
-          path: tui-screens.txt
+          name: soundlane-gui-linux-x64
+          path: soundlane-gui-linux-x64
 
   release:
     # every push to main refreshes the rolling "latest" release; a v* tag makes a numbered one
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -99,7 +135,7 @@ jobs:
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest dist/* --target "${{ github.sha }}" --latest \
             --title "Latest build (${GITHUB_SHA::7})" \
-            --notes "Automatic Windows build of the CLI and TUI test tools from commit ${GITHUB_SHA::7}."
+            --notes "Automatic builds of CLI and GUI (Windows & Linux) from commit ${GITHUB_SHA::7}."
 
       - name: Numbered release (v* tag)
         if: startsWith(github.ref, 'refs/tags/v')

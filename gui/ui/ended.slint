@@ -1,0 +1,74 @@
+import { Theme } from "theme.slint";
+import { SoundLaneLogo } from "brand.slint";
+import { FramelessTopBar, PrimaryButton } from "components.slint";
+
+export component EndedScreen inherits Rectangle {
+    in property <string> reason-text;
+    callback back-to-welcome();
+    callback minimize();
+    callback close();
+
+    background: Theme.bg-canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        FramelessTopBar {
+            minimize => { root.minimize(); }
+            close => { root.close(); }
+
+            Rectangle {
+                width: 28px;
+                height: 4px;
+                border-radius: 2px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.bg-elevated;
+            }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 20px;
+            alignment: center;
+
+            Rectangle {
+                border-radius: 18px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-surface;
+
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        SoundLaneLogo { compact: true; }
+                    }
+
+                    Text {
+                        text: "Session Ended";
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.reason-text;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    PrimaryButton {
+                        label: "Back to Welcome";
+                        clicked => { root.back-to-welcome(); }
+                    }
+                }
+            }
+        }
+    }
+}

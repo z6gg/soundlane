@@ -1,0 +1,1342 @@
+use crate::apps::{describe_app, AppDescriptor};
+use crate::config::{default_system_name, GuiConfig};
+use soundlane_core::api::{
+    Command, Event, HostOptions, JoinOptions, LatencyInfo, NetOptions, PeerInfo, Permission, Role,
+    Source, TrackInfo,
+};
+
+pub const WAVE_BAR_COUNT: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Welcome = 0,
+    HostSetup = 1,
+    JoinSetup = 2,
+    Starting = 3,
+    ExchangeHost = 4,
+    ExchangeGuest = 5,
+    Dashboard = 6,
+    Ended = 7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModalKind {
+    None,
+    AddInvite,
+    ConfirmKick { peer_id: u32, peer_name: String },
+    ConfirmLeave,
+    ConfirmClose,
+}
+
+impl ModalKind {
+    pub fn id(&self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::AddInvite => 1,
+            Self::ConfirmKick { .. } => 2,
+            Self::ConfirmLeave => 3,
+            Self::ConfirmClose => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info = 0,
+    Success = 1,
+    Warning = 2,
+    Error = 3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toast {
+    pub text: String,
+    pub kind: ToastKind,
+    pub ticks_remaining: u32,
+}
+
+impl Toast {
+    const DEFAULT_TICKS: u32 = 140;
+
+    pub fn new(text: impl Into<String>, kind: ToastKind) -> Self {
+        Self {
+            text: text.into(),
+            kind,
+            ticks_remaining: Self::DEFAULT_TICKS,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Out {
+    Core(Command),
+    CopyClipboard(String),
+    SaveConfig(GuiConfig),
+    RespawnCore,
+    ExitApp,
+}
+
+pub fn parse_source(raw: &str) -> Option<Source> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("device:") {
+        let idx = rest.trim().parse::<u32>().ok()?;
+        return Some(Source::Device(idx));
+    }
+    Some(Source::App(trimmed.to_string()))
+}
+
+pub fn short_code_preview(code: &str) -> String {
+    let trimmed = code.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 24 {
+        return trimmed.to_string();
+    }
+    let head: String = chars[..12].iter().collect();
+    let tail: String = chars[chars.len() - 8..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+pub struct GuiState {
+    pub mock: bool,
+    pub stun: Option<String>,
+    pub signal: Option<String>,
+    pub room_code: String,
+    pub room_locked: bool,
+    pub room_code_copied_ticks: u32,
+    pub screen: Screen,
+    pub starting_from_host: bool,
+    pub starting_message: String,
+    pub ended_reason: String,
+
+    pub role: Option<Role>,
+    pub display_name: String,
+
+    // Host setup
+    pub apps: Vec<String>,
+    pub selected_app_idx: i32,
+    pub host_source_text: String,
+    pub host_bitrate: String,
+    pub host_mute: bool,
+    pub host_monitor: bool,
+    pub host_direct: bool,
+    pub host_advanced_open: bool,
+    pub host_error: Option<String>,
+
+    // Join setup
+    pub join_invite_code: String,
+    pub join_trim_ms: i32,
+    pub join_error: Option<String>,
+
+    // Exchange / Add invite
+    pub invite_code: String,
+    pub invite_stun: bool,
+    pub host_answer_input: String,
+    pub answer_code: String,
+    pub exchange_error: Option<String>,
+    pub code_copied_ticks: u32,
+
+    // Dashboard
+    pub sync_drawer_open: bool,
+    pub active_app: String,
+    pub track: Option<TrackInfo>,
+    pub delay_ms: u32,
+    pub volume: u8,
+    pub trim_ms: i32,
+    pub can_media: bool,
+    pub can_stream: bool,
+    pub peers: Vec<PeerInfo>,
+    pub latency: Option<LatencyInfo>,
+
+    // Real sound-reactive waveform state
+    pub audio_level: f32,
+    pub audio_avg: f32,
+    pub wave_history: [f32; WAVE_BAR_COUNT / 2],
+    pub wave_bars: [f32; WAVE_BAR_COUNT],
+    pub wave_tick: u32,
+
+    pub modal: ModalKind,
+    pub toast: Option<Toast>,
+    /// Debounced disk-save countdown (~450ms after volume drag stops).
+    pub config_save_ticks: u32,
+
+    // Dirty flags so Slint VecModels / decoded cover art are only updated when data changes.
+    pub dirty_apps: bool,
+    pub dirty_peers: bool,
+    pub dirty_track: bool,
+}
+
+impl GuiState {
+    pub fn new(
+        config: GuiConfig,
+        cli_name: Option<String>,
+        stun: Option<String>,
+        mock: bool,
+    ) -> Self {
+        let config = config.sanitized();
+        let display_name = cli_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or(config.display_name)
+            .unwrap_or_else(default_system_name);
+
+        Self {
+            mock,
+            stun,
+            signal: None,
+            room_code: String::new(),
+            room_locked: false,
+            room_code_copied_ticks: 0,
+            screen: Screen::Welcome,
+            starting_from_host: true,
+            starting_message: String::new(),
+            ended_reason: String::new(),
+            role: None,
+            display_name,
+            apps: Vec::new(),
+            selected_app_idx: -1,
+            host_source_text: String::new(),
+            host_bitrate: "128".to_string(),
+            host_mute: false,
+            host_monitor: false,
+            host_direct: false,
+            host_advanced_open: false,
+            host_error: None,
+            join_invite_code: String::new(),
+            join_trim_ms: config.trim_ms,
+            join_error: None,
+            invite_code: String::new(),
+            invite_stun: false,
+            host_answer_input: String::new(),
+            answer_code: String::new(),
+            exchange_error: None,
+            code_copied_ticks: 0,
+            sync_drawer_open: false,
+            active_app: String::new(),
+            track: None,
+            delay_ms: 400,
+            volume: config.volume,
+            trim_ms: config.trim_ms,
+            can_media: false,
+            can_stream: false,
+            peers: Vec::new(),
+            latency: None,
+            audio_level: 0.0,
+            audio_avg: 0.0,
+            wave_history: [0.0; WAVE_BAR_COUNT / 2],
+            wave_bars: [0.08; WAVE_BAR_COUNT],
+            wave_tick: 0,
+            modal: ModalKind::None,
+            toast: None,
+            config_save_ticks: 0,
+            dirty_apps: true,
+            dirty_peers: true,
+            dirty_track: true,
+        }
+    }
+
+    pub fn with_signal(mut self, signal: Option<String>) -> Self {
+        self.signal = signal;
+        self
+    }
+
+    pub fn active_app_descriptor(&self) -> AppDescriptor {
+        describe_app(&self.active_app)
+    }
+
+    pub fn code_recently_copied(&self) -> bool {
+        self.code_copied_ticks > 0
+    }
+
+    pub fn room_code_recently_copied(&self) -> bool {
+        self.room_code_copied_ticks > 0
+    }
+
+    pub fn snapshot_config(&self) -> GuiConfig {
+        GuiConfig {
+            display_name: Some(self.display_name.clone()),
+            volume: self.volume,
+            trim_ms: self.trim_ms,
+        }
+        .sanitized()
+    }
+
+    pub fn is_session_active(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Starting | Screen::ExchangeHost | Screen::ExchangeGuest | Screen::Dashboard
+        )
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.role == Some(Role::Host)
+    }
+
+    pub fn can_use_media_controls(&self) -> bool {
+        self.is_host() || self.can_media
+    }
+
+    pub fn set_toast(&mut self, text: impl Into<String>, kind: ToastKind) {
+        self.toast = Some(Toast::new(text, kind));
+    }
+
+    fn reset_session_fields(&mut self) {
+        self.role = None;
+        self.starting_message.clear();
+        self.ended_reason.clear();
+        self.invite_code.clear();
+        self.invite_stun = false;
+        self.host_answer_input.clear();
+        self.answer_code.clear();
+        self.exchange_error = None;
+        self.code_copied_ticks = 0;
+        self.room_code.clear();
+        self.room_locked = false;
+        self.room_code_copied_ticks = 0;
+        self.host_error = None;
+        self.join_error = None;
+        self.sync_drawer_open = false;
+        self.active_app.clear();
+        self.track = None;
+        self.can_media = false;
+        self.can_stream = false;
+        self.peers.clear();
+        self.latency = None;
+        self.audio_level = 0.0;
+        self.audio_avg = 0.0;
+        self.wave_history = [0.0; WAVE_BAR_COUNT / 2];
+        self.wave_bars = [0.08; WAVE_BAR_COUNT];
+        self.modal = ModalKind::None;
+        self.dirty_peers = true;
+        self.dirty_track = true;
+    }
+
+    pub fn open_host_setup(&mut self) -> Vec<Out> {
+        self.host_error = None;
+        self.screen = Screen::HostSetup;
+        vec![
+            Out::SaveConfig(self.snapshot_config()),
+            Out::Core(Command::ListApps),
+        ]
+    }
+
+    pub fn open_join_setup(&mut self) -> Vec<Out> {
+        self.join_error = None;
+        self.join_trim_ms = self.trim_ms;
+        self.screen = Screen::JoinSetup;
+        vec![Out::SaveConfig(self.snapshot_config())]
+    }
+
+    pub fn back_to_welcome(&mut self) {
+        self.host_error = None;
+        self.join_error = None;
+        self.screen = Screen::Welcome;
+    }
+
+    pub fn refresh_apps(&mut self) -> Vec<Out> {
+        vec![Out::Core(Command::ListApps)]
+    }
+
+    pub fn select_app(&mut self, idx: i32) {
+        if idx >= 0 && (idx as usize) < self.apps.len() {
+            self.selected_app_idx = idx;
+            self.host_source_text = self.apps[idx as usize].clone();
+            self.host_error = None;
+        }
+    }
+
+    pub fn set_host_source_text(&mut self, text: String) {
+        self.host_source_text = text;
+        self.selected_app_idx = self
+            .apps
+            .iter()
+            .position(|a| a == self.host_source_text.trim())
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+        self.host_error = None;
+    }
+
+    pub fn submit_host(&mut self) -> Vec<Out> {
+        let source_raw = if !self.host_source_text.trim().is_empty() {
+            self.host_source_text.clone()
+        } else if self.selected_app_idx >= 0 && (self.selected_app_idx as usize) < self.apps.len() {
+            self.apps[self.selected_app_idx as usize].clone()
+        } else {
+            String::new()
+        };
+
+        let Some(source) = parse_source(&source_raw) else {
+            self.host_error =
+                Some("Pick a playing app or enter a process name, PID, or device:<index>.".into());
+            return Vec::new();
+        };
+
+        let bitrate = match self.host_bitrate.trim().parse::<u32>() {
+            Ok(b) if (16..=510).contains(&b) => b,
+            _ => {
+                self.host_error = Some("Bitrate must be between 16 and 510 kbps.".into());
+                return Vec::new();
+            }
+        };
+
+        let name = self.effective_name();
+        let mut opts = HostOptions::new(source, name);
+        opts.net = NetOptions {
+            stun: self.stun.clone(),
+            signal: self.signal.clone(),
+            ..NetOptions::default()
+        };
+        opts.bitrate_kbps = bitrate;
+        opts.mute_host = self.host_mute;
+        opts.monitor = self.host_monitor;
+        opts.direct = self.host_direct;
+
+        self.host_error = None;
+        self.starting_from_host = true;
+        self.starting_message = "Starting room...".into();
+        self.screen = Screen::Starting;
+
+        vec![
+            Out::SaveConfig(self.snapshot_config()),
+            Out::Core(Command::Host(opts)),
+        ]
+    }
+
+    pub fn adjust_join_trim(&mut self, delta_ms: i32) {
+        self.join_trim_ms = (self.join_trim_ms + delta_ms).clamp(-2000, 2000);
+        self.trim_ms = self.join_trim_ms;
+    }
+
+    pub fn submit_join(&mut self) -> Vec<Out> {
+        let invite = self.join_invite_code.trim().to_string();
+        if invite.is_empty() {
+            self.join_error = Some("Paste an invite code from the host first.".into());
+            return Vec::new();
+        }
+
+        let name = self.effective_name();
+        let mut opts = JoinOptions::new(name);
+        opts.net = NetOptions {
+            stun: self.stun.clone(),
+            signal: self.signal.clone(),
+            ..NetOptions::default()
+        };
+        opts.trim_ms = self.join_trim_ms;
+        self.trim_ms = self.join_trim_ms;
+
+        self.join_error = None;
+        self.starting_from_host = false;
+        self.starting_message = if soundlane_core::signal::is_manual_invite(&invite) {
+            "Creating reply code...".into()
+        } else {
+            "Joining room...".into()
+        };
+        self.screen = Screen::Starting;
+
+        vec![
+            Out::SaveConfig(self.snapshot_config()),
+            Out::Core(Command::Join {
+                invite,
+                options: opts,
+            }),
+        ]
+    }
+
+    pub fn submit_answer(&mut self) -> Vec<Out> {
+        let answer = self.host_answer_input.trim().to_string();
+        if answer.is_empty() {
+            self.exchange_error = Some("Paste your friend's reply code first.".into());
+            return Vec::new();
+        }
+        self.exchange_error = None;
+        vec![Out::Core(Command::SubmitAnswer(answer))]
+    }
+
+    pub fn cancel_exchange(&mut self) -> Vec<Out> {
+        if self.screen == Screen::Dashboard && self.modal == ModalKind::AddInvite {
+            self.modal = ModalKind::None;
+            self.invite_code.clear();
+            self.host_answer_input.clear();
+            self.exchange_error = None;
+            self.code_copied_ticks = 0;
+            return vec![Out::Core(Command::CancelInvite)];
+        }
+
+        self.reset_session_fields();
+        self.screen = Screen::Welcome;
+        vec![Out::Core(Command::Quit), Out::RespawnCore]
+    }
+
+    pub fn copy_active_code(&mut self) -> Vec<Out> {
+        let code = match self.screen {
+            Screen::ExchangeGuest => self.answer_code.clone(),
+            _ => self.invite_code.clone(),
+        };
+        if code.is_empty() {
+            self.set_toast("No code available yet", ToastKind::Warning);
+            return Vec::new();
+        }
+        self.code_copied_ticks = 65;
+        vec![Out::CopyClipboard(code)]
+    }
+
+    pub fn copy_room_code(&mut self) -> Vec<Out> {
+        if self.room_code.is_empty() {
+            self.set_toast("No room code yet", ToastKind::Warning);
+            return Vec::new();
+        }
+        self.room_code_copied_ticks = 65;
+        self.set_toast(format!("Copied {}", self.room_code), ToastKind::Success);
+        vec![Out::CopyClipboard(self.room_code.clone())]
+    }
+
+    pub fn toggle_room_lock(&mut self) -> Vec<Out> {
+        if self.room_code.is_empty() {
+            return Vec::new();
+        }
+        vec![Out::Core(Command::SetRoomLocked(!self.room_locked))]
+    }
+
+    pub fn regenerate_room_code(&mut self) -> Vec<Out> {
+        if self.signal.is_none() {
+            return Vec::new();
+        }
+        vec![Out::Core(Command::RegenerateRoomCode)]
+    }
+
+    pub fn toggle_sync_drawer(&mut self) -> Vec<Out> {
+        self.sync_drawer_open = !self.sync_drawer_open;
+        if self.sync_drawer_open {
+            vec![Out::Core(Command::Status)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn set_volume(&mut self, vol: i32) -> Vec<Out> {
+        let clamped = vol.clamp(0, 100) as u8;
+        if clamped == self.volume {
+            return Vec::new();
+        }
+        self.volume = clamped;
+        // Debounce config disk write so dragging never blocks the UI thread
+        self.config_save_ticks = 15;
+        let mut outs = Vec::new();
+        if self.is_session_active() {
+            outs.push(Out::Core(Command::SetVolume(clamped)));
+        }
+        outs
+    }
+
+    pub fn flush_debounced_save(&mut self) -> Vec<Out> {
+        if self.config_save_ticks > 0 {
+            self.config_save_ticks -= 1;
+            if self.config_save_ticks == 0 {
+                return vec![Out::SaveConfig(self.snapshot_config())];
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn play_pause(&mut self) -> Vec<Out> {
+        if !self.can_use_media_controls() {
+            self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            return Vec::new();
+        }
+        vec![Out::Core(Command::PlayPause)]
+    }
+
+    pub fn next_track(&mut self) -> Vec<Out> {
+        if !self.can_use_media_controls() {
+            self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            return Vec::new();
+        }
+        vec![Out::Core(Command::NextTrack)]
+    }
+
+    pub fn prev_track(&mut self) -> Vec<Out> {
+        if !self.can_use_media_controls() {
+            self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            return Vec::new();
+        }
+        vec![Out::Core(Command::PrevTrack)]
+    }
+
+    pub fn adjust_trim(&mut self, delta_ms: i32) -> Vec<Out> {
+        let next = (self.trim_ms + delta_ms).clamp(-2000, 2000);
+        self.trim_ms = next;
+        self.join_trim_ms = next;
+        let mut outs = vec![Out::SaveConfig(self.snapshot_config())];
+        if self.screen == Screen::Dashboard && !self.is_host() {
+            outs.push(Out::Core(Command::SetTrim(next)));
+            outs.push(Out::Core(Command::Status));
+        }
+        outs
+    }
+
+    pub fn refresh_sync(&mut self) -> Vec<Out> {
+        vec![Out::Core(Command::Status)]
+    }
+
+    pub fn open_add_invite(&mut self) -> Vec<Out> {
+        if !self.is_host() {
+            return Vec::new();
+        }
+        self.invite_code.clear();
+        self.host_answer_input.clear();
+        self.exchange_error = None;
+        self.code_copied_ticks = 0;
+        self.modal = ModalKind::AddInvite;
+        vec![Out::Core(Command::NewInvite)]
+    }
+
+    pub fn toggle_peer_media(&mut self, peer_id: u32) -> Vec<Out> {
+        if !self.is_host() {
+            return Vec::new();
+        }
+        let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) else {
+            return Vec::new();
+        };
+        let next = !peer.can_media;
+        peer.can_media = next;
+        self.dirty_peers = true;
+
+        let cmd = if next {
+            Command::Allow {
+                peer: peer_id,
+                permission: Permission::Media,
+            }
+        } else {
+            Command::Deny {
+                peer: peer_id,
+                permission: Permission::Media,
+            }
+        };
+        vec![Out::Core(cmd), Out::Core(Command::ListPeers)]
+    }
+
+    pub fn request_kick(&mut self, peer_id: u32) {
+        if !self.is_host() {
+            return;
+        }
+        if let Some(peer) = self.peers.iter().find(|p| p.id == peer_id) {
+            self.modal = ModalKind::ConfirmKick {
+                peer_id,
+                peer_name: peer.name.clone(),
+            };
+        }
+    }
+
+    pub fn confirm_kick(&mut self) -> Vec<Out> {
+        if let ModalKind::ConfirmKick { peer_id, .. } = self.modal.clone() {
+            self.modal = ModalKind::None;
+            return vec![Out::Core(Command::Kick(peer_id))];
+        }
+        Vec::new()
+    }
+
+    pub fn request_leave(&mut self) {
+        if self.is_session_active() {
+            self.modal = ModalKind::ConfirmLeave;
+        }
+    }
+
+    pub fn confirm_leave(&mut self) -> Vec<Out> {
+        self.modal = ModalKind::None;
+        vec![
+            Out::SaveConfig(self.snapshot_config()),
+            Out::Core(Command::Quit),
+        ]
+    }
+
+    /// Returns `(allow_immediate_close, side_effects)`.
+    pub fn request_close(&mut self) -> (bool, Vec<Out>) {
+        if self.is_session_active() {
+            self.modal = ModalKind::ConfirmClose;
+            (false, Vec::new())
+        } else {
+            (true, vec![Out::SaveConfig(self.snapshot_config())])
+        }
+    }
+
+    pub fn confirm_close(&mut self) -> Vec<Out> {
+        self.modal = ModalKind::None;
+        vec![
+            Out::SaveConfig(self.snapshot_config()),
+            Out::Core(Command::Quit),
+            Out::ExitApp,
+        ]
+    }
+
+    pub fn close_modal(&mut self) -> Vec<Out> {
+        if self.modal == ModalKind::AddInvite {
+            self.modal = ModalKind::None;
+            self.invite_code.clear();
+            self.host_answer_input.clear();
+            self.exchange_error = None;
+            self.code_copied_ticks = 0;
+            return vec![Out::Core(Command::CancelInvite)];
+        }
+        self.modal = ModalKind::None;
+        Vec::new()
+    }
+
+    pub fn return_to_welcome_from_ended(&mut self) -> Vec<Out> {
+        self.reset_session_fields();
+        self.screen = Screen::Welcome;
+        vec![Out::RespawnCore]
+    }
+
+    /// Runs every ~30ms: updates toast TTL, copied checkmark TTL, and audio-reactive waveform ballistics.
+    pub fn on_tick(&mut self) -> bool {
+        let mut ui_changed = false;
+
+        if let Some(toast) = &mut self.toast {
+            if toast.ticks_remaining <= 1 {
+                self.toast = None;
+                ui_changed = true;
+            } else {
+                toast.ticks_remaining -= 1;
+            }
+        }
+
+        if self.code_copied_ticks > 0 {
+            self.code_copied_ticks -= 1;
+            if self.code_copied_ticks == 0 {
+                ui_changed = true;
+            }
+        }
+        if self.room_code_copied_ticks > 0 {
+            self.room_code_copied_ticks -= 1;
+            if self.room_code_copied_ticks == 0 {
+                ui_changed = true;
+            }
+        }
+
+        if self.screen == Screen::Dashboard {
+            self.wave_tick = self.wave_tick.wrapping_add(1);
+            let t = self.wave_tick as f32 * 0.22;
+            let energy = self.audio_level.clamp(0.0, 1.0);
+            // Adaptive moving baseline so kick/snare transients punch cleanly even on loud tracks
+            self.audio_avg += (energy - self.audio_avg) * 0.08;
+            let transient = (energy - self.audio_avg).max(0.0);
+            let pulse = (energy * 0.62 + transient * 2.6).clamp(0.0, 1.0);
+
+            // Smooth decay in case audio pauses/stops
+            self.audio_level *= 0.86;
+
+            // Ripple real audio pulses outward from the center bars
+            for k in (1..self.wave_history.len()).rev() {
+                self.wave_history[k] = self.wave_history[k - 1];
+            }
+            self.wave_history[0] = pulse;
+
+            let half = WAVE_BAR_COUNT / 2;
+            for (i, bar) in self.wave_bars.iter_mut().enumerate() {
+                let dist = if i < half { half - 1 - i } else { i - half };
+                let hist = self.wave_history[dist.min(self.wave_history.len() - 1)];
+                let taper = 1.0 - (dist as f32 / half as f32) * 0.34;
+                let micro = 0.90 + 0.10 * (t + i as f32 * 0.9).sin();
+                let target = if hist < 0.015 {
+                    0.08
+                } else {
+                    (0.10 + hist * 0.90 * taper * micro).clamp(0.08, 1.0)
+                };
+                // Snappy beat attack, smooth studio release
+                let alpha = if target > *bar { 0.62 } else { 0.22 };
+                *bar += (target - *bar) * alpha;
+            }
+        }
+
+        ui_changed
+    }
+
+    pub fn on_core_event(&mut self, ev: Event) -> Vec<Out> {
+        match ev {
+            Event::Hosting {
+                app,
+                delay_ms,
+                note,
+                ..
+            } => {
+                self.role = Some(Role::Host);
+                self.active_app = app;
+                self.delay_ms = delay_ms;
+                if let Some(n) = note {
+                    self.set_toast(n, ToastKind::Info);
+                }
+                if self.signal.is_some() {
+                    self.screen = Screen::Dashboard;
+                    vec![Out::Core(Command::SetVolume(self.volume))]
+                } else {
+                    self.screen = Screen::ExchangeHost;
+                    vec![
+                        Out::Core(Command::SetVolume(self.volume)),
+                        Out::Core(Command::NewInvite),
+                    ]
+                }
+            }
+            Event::RoomCode { code, locked } => {
+                let changed = self.room_code != code;
+                self.room_code = code.clone();
+                self.room_locked = locked;
+                if locked {
+                    self.set_toast("Room locked — new joins paused", ToastKind::Warning);
+                    Vec::new()
+                } else if changed {
+                    self.room_code_copied_ticks = 65;
+                    self.set_toast(format!("Room code {code} copied"), ToastKind::Success);
+                    vec![Out::CopyClipboard(code)]
+                } else {
+                    self.set_toast(format!("Room {code} unlocked"), ToastKind::Success);
+                    Vec::new()
+                }
+            }
+            Event::InviteReady { code, stun } => {
+                self.invite_code = code.clone();
+                self.invite_stun = stun;
+                self.host_answer_input.clear();
+                self.exchange_error = None;
+                self.code_copied_ticks = 65;
+                vec![Out::CopyClipboard(code)]
+            }
+            Event::AnswerReady { code } => {
+                self.answer_code = code.clone();
+                self.exchange_error = None;
+                self.code_copied_ticks = 65;
+                if self.screen == Screen::Starting {
+                    self.screen = Screen::ExchangeGuest;
+                }
+                vec![Out::CopyClipboard(code)]
+            }
+            Event::Connected { app } => {
+                self.role = Some(Role::Guest);
+                self.active_app = app;
+                self.screen = Screen::Dashboard;
+                vec![
+                    Out::Core(Command::SetVolume(self.volume)),
+                    Out::Core(Command::Status),
+                ]
+            }
+            Event::PeerJoined { id, name } => {
+                if self.screen == Screen::ExchangeHost {
+                    self.screen = Screen::Dashboard;
+                }
+                if self.modal == ModalKind::AddInvite {
+                    self.modal = ModalKind::None;
+                }
+                self.invite_code.clear();
+                self.host_answer_input.clear();
+                self.exchange_error = None;
+                self.code_copied_ticks = 0;
+                if !self.peers.iter().any(|p| p.id == id) {
+                    self.peers.push(PeerInfo {
+                        id,
+                        name: name.clone(),
+                        state: "connected".into(),
+                        can_stream: false,
+                        can_media: false,
+                    });
+                    self.dirty_peers = true;
+                }
+                self.set_toast(format!("{name} joined"), ToastKind::Success);
+                vec![Out::Core(Command::ListPeers)]
+            }
+            Event::PeerLeft { id, name, .. } => {
+                self.peers.retain(|p| p.id != id);
+                self.dirty_peers = true;
+                self.set_toast(format!("{name} left"), ToastKind::Info);
+                if self.is_host() {
+                    vec![Out::Core(Command::ListPeers)]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Peers(list) => {
+                self.peers = list;
+                self.dirty_peers = true;
+                Vec::new()
+            }
+            Event::Latency(info) => {
+                self.trim_ms = info.trim_ms;
+                self.latency = Some(info);
+                Vec::new()
+            }
+            Event::AudioLevel(level) => {
+                self.audio_level = level.clamp(0.0, 1.0);
+                Vec::new()
+            }
+            Event::NowPlaying(track) => {
+                self.track = track;
+                self.dirty_track = true;
+                Vec::new()
+            }
+            Event::PermissionChanged { stream, media } => {
+                self.can_stream = stream;
+                self.can_media = media;
+                let msg = if media {
+                    "Media controls enabled"
+                } else {
+                    "Media controls disabled"
+                };
+                self.set_toast(msg, ToastKind::Info);
+                Vec::new()
+            }
+            Event::MediaResult { ok, message } => {
+                self.set_toast(
+                    message,
+                    if ok {
+                        ToastKind::Success
+                    } else {
+                        ToastKind::Warning
+                    },
+                );
+                Vec::new()
+            }
+            Event::Apps(list) => {
+                self.apps = list;
+                self.dirty_apps = true;
+                if self.apps.is_empty() {
+                    self.selected_app_idx = -1;
+                } else if self.host_source_text.trim().is_empty() {
+                    self.selected_app_idx = 0;
+                    self.host_source_text = self.apps[0].clone();
+                } else {
+                    self.selected_app_idx = self
+                        .apps
+                        .iter()
+                        .position(|a| a == self.host_source_text.trim())
+                        .map(|i| i as i32)
+                        .unwrap_or(-1);
+                }
+                Vec::new()
+            }
+            Event::HandoffRequested { from } => {
+                self.set_toast(
+                    format!("Declined host handoff from {from}"),
+                    ToastKind::Warning,
+                );
+                vec![Out::Core(Command::DeclineHandoff)]
+            }
+            Event::HandoffStatus(msg) | Event::Info(msg) => {
+                self.set_toast(msg, ToastKind::Info);
+                Vec::new()
+            }
+            Event::RoleChanged(role) => {
+                self.role = Some(role);
+                Vec::new()
+            }
+            Event::ConnectFailed { diagnosis } => {
+                match self.screen {
+                    Screen::ExchangeHost | Screen::ExchangeGuest => {
+                        self.exchange_error = Some(diagnosis.clone());
+                    }
+                    Screen::Starting => {
+                        if self.starting_from_host {
+                            self.host_error = Some(diagnosis.clone());
+                            self.screen = Screen::HostSetup;
+                        } else {
+                            self.join_error = Some(diagnosis.clone());
+                            self.screen = Screen::JoinSetup;
+                        }
+                    }
+                    Screen::Dashboard if self.modal == ModalKind::AddInvite => {
+                        self.exchange_error = Some(diagnosis.clone());
+                    }
+                    _ => {}
+                }
+                self.set_toast(diagnosis, ToastKind::Error);
+                Vec::new()
+            }
+            Event::Error(msg) => {
+                match self.screen {
+                    Screen::Starting => {
+                        if self.starting_from_host {
+                            self.host_error = Some(msg.clone());
+                            self.screen = Screen::HostSetup;
+                        } else {
+                            self.join_error = Some(msg.clone());
+                            self.screen = Screen::JoinSetup;
+                        }
+                    }
+                    Screen::ExchangeHost | Screen::ExchangeGuest => {
+                        self.exchange_error = Some(msg.clone());
+                    }
+                    Screen::Dashboard if self.modal == ModalKind::AddInvite => {
+                        self.exchange_error = Some(msg.clone());
+                    }
+                    _ => {}
+                }
+                self.set_toast(msg, ToastKind::Error);
+                Vec::new()
+            }
+            Event::Ended { reason } => {
+                self.modal = ModalKind::None;
+                self.ended_reason = if reason.trim().is_empty() {
+                    "Session ended".into()
+                } else {
+                    reason
+                };
+                self.screen = Screen::Ended;
+                Vec::new()
+            }
+        }
+    }
+
+    fn effective_name(&self) -> String {
+        let trimmed = self.display_name.trim();
+        if trimmed.is_empty() {
+            default_system_name()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_state() -> GuiState {
+        GuiState::new(
+            GuiConfig {
+                display_name: Some("tester".into()),
+                volume: 80,
+                trim_ms: 10,
+            },
+            None,
+            Some(soundlane_core::api::DEFAULT_STUN.into()),
+            true,
+        )
+    }
+
+    #[test]
+    fn parse_source_handles_app_pid_and_device() {
+        assert_eq!(parse_source("  "), None);
+        assert_eq!(
+            parse_source("spotify.exe"),
+            Some(Source::App("spotify.exe".into()))
+        );
+        assert_eq!(parse_source("1234"), Some(Source::App("1234".into())));
+        assert_eq!(parse_source("device:2"), Some(Source::Device(2)));
+        assert_eq!(parse_source("DEVICE: 5"), Some(Source::Device(5)));
+        assert_eq!(parse_source("device:abc"), None);
+    }
+
+    #[test]
+    fn short_code_preview_truncates_long_codes() {
+        assert_eq!(short_code_preview("O-SHORT123"), "O-SHORT123");
+        let long = "O-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890";
+        let preview = short_code_preview(long);
+        assert!(preview.starts_with("O-ABCDEFGHIJ"));
+        assert!(preview.ends_with("34567890"));
+        assert!(preview.contains('…'));
+    }
+
+    #[test]
+    fn host_flow_auto_copies_invite_and_enters_dashboard_on_join() {
+        let mut s = make_state();
+        let outs = s.open_host_setup();
+        assert_eq!(s.screen, Screen::HostSetup);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListApps))));
+
+        s.on_core_event(Event::Apps(vec!["spotify.exe".into(), "firefox".into()]));
+        assert_eq!(s.host_source_text, "spotify.exe");
+        assert_eq!(s.selected_app_idx, 0);
+
+        let outs = s.submit_host();
+        assert_eq!(s.screen, Screen::Starting);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::Host(_)))));
+
+        let outs = s.on_core_event(Event::Hosting {
+            app: "spotify.exe".into(),
+            delay_ms: 400,
+            monitored: true,
+            note: None,
+        });
+        assert_eq!(s.screen, Screen::ExchangeHost);
+        assert_eq!(s.active_app_descriptor().kind, "spotify");
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetVolume(80)))));
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::NewInvite))));
+
+        let outs = s.on_core_event(Event::InviteReady {
+            code: "O-TEST123".into(),
+            stun: true,
+        });
+        assert_eq!(s.invite_code, "O-TEST123");
+        assert!(s.code_recently_copied());
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::CopyClipboard(c) if c == "O-TEST123")));
+
+        s.host_answer_input = "A-GUEST1".into();
+        let outs = s.submit_answer();
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SubmitAnswer(a)) if a == "A-GUEST1")));
+
+        let outs = s.on_core_event(Event::PeerJoined {
+            id: 1,
+            name: "alice".into(),
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+        assert_eq!(s.peers.len(), 1);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListPeers))));
+    }
+
+    #[test]
+    fn audio_level_drives_waveform_bars_and_sync_drawer_toggles() {
+        let mut s = make_state();
+        s.role = Some(Role::Host);
+        s.screen = Screen::Dashboard;
+
+        let baseline = s.wave_bars[WAVE_BAR_COUNT / 2];
+        s.on_core_event(Event::AudioLevel(0.95));
+        s.on_tick();
+        assert!(s.wave_bars[WAVE_BAR_COUNT / 2] > baseline);
+
+        assert!(!s.sync_drawer_open);
+        let outs = s.toggle_sync_drawer();
+        assert!(s.sync_drawer_open);
+        assert!(outs.iter().any(|o| matches!(o, Out::Core(Command::Status))));
+
+        let outs = s.toggle_sync_drawer();
+        assert!(!s.sync_drawer_open);
+        assert!(outs.is_empty());
+    }
+
+    #[test]
+    fn guest_flow_media_gate_trim_and_handoff_decline() {
+        let mut s = make_state();
+        s.open_join_setup();
+        assert_eq!(s.join_trim_ms, 10);
+        s.join_invite_code = "O-HOST".into();
+
+        let outs = s.submit_join();
+        assert_eq!(s.screen, Screen::Starting);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::Join { .. }))));
+
+        let outs = s.on_core_event(Event::AnswerReady {
+            code: "A-RESP".into(),
+        });
+        assert_eq!(s.screen, Screen::ExchangeGuest);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::CopyClipboard(c) if c == "A-RESP")));
+
+        s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+        assert!(!s.can_use_media_controls());
+
+        assert!(s.play_pause().is_empty());
+        assert!(s.toast.is_some());
+
+        s.on_core_event(Event::PermissionChanged {
+            stream: false,
+            media: true,
+        });
+        assert!(s.can_use_media_controls());
+        assert!(s
+            .next_track()
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::NextTrack))));
+
+        let outs = s.adjust_trim(20);
+        assert_eq!(s.trim_ms, 30);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetTrim(30)))));
+        assert!(outs.iter().any(|o| matches!(o, Out::SaveConfig(_))));
+
+        let outs = s.on_core_event(Event::HandoffRequested {
+            from: "host".into(),
+        });
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::DeclineHandoff))));
+    }
+
+    #[test]
+    fn host_peer_media_toggle_and_kick_confirmation() {
+        let mut s = make_state();
+        s.role = Some(Role::Host);
+        s.screen = Screen::Dashboard;
+        s.peers = vec![PeerInfo {
+            id: 7,
+            name: "bob".into(),
+            state: "connected".into(),
+            can_stream: false,
+            can_media: false,
+        }];
+
+        let outs = s.toggle_peer_media(7);
+        assert!(s.peers[0].can_media);
+        assert!(outs.iter().any(|o| matches!(
+            o,
+            Out::Core(Command::Allow {
+                peer: 7,
+                permission: Permission::Media
+            })
+        )));
+
+        let outs = s.toggle_peer_media(7);
+        assert!(!s.peers[0].can_media);
+        assert!(outs.iter().any(|o| matches!(
+            o,
+            Out::Core(Command::Deny {
+                peer: 7,
+                permission: Permission::Media
+            })
+        )));
+
+        s.request_kick(7);
+        assert_eq!(
+            s.modal,
+            ModalKind::ConfirmKick {
+                peer_id: 7,
+                peer_name: "bob".into()
+            }
+        );
+        let outs = s.confirm_kick();
+        assert_eq!(s.modal, ModalKind::None);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::Kick(7)))));
+    }
+
+    #[test]
+    fn close_guard_blocks_during_active_session_and_respawns_after_end() {
+        let mut s = make_state();
+        let (allow, outs) = s.request_close();
+        assert!(allow);
+        assert!(outs.iter().any(|o| matches!(o, Out::SaveConfig(_))));
+
+        s.screen = Screen::Dashboard;
+        let (allow, outs) = s.request_close();
+        assert!(!allow);
+        assert!(outs.is_empty());
+        assert_eq!(s.modal, ModalKind::ConfirmClose);
+
+        let outs = s.confirm_close();
+        assert!(outs.iter().any(|o| matches!(o, Out::Core(Command::Quit))));
+        assert!(outs.iter().any(|o| matches!(o, Out::ExitApp)));
+
+        s.on_core_event(Event::Ended {
+            reason: "bye".into(),
+        });
+        assert_eq!(s.screen, Screen::Ended);
+        let outs = s.return_to_welcome_from_ended();
+        assert_eq!(s.screen, Screen::Welcome);
+        assert!(outs.iter().any(|o| matches!(o, Out::RespawnCore)));
+    }
+
+    #[test]
+    fn error_during_starting_returns_to_setup_screen() {
+        let mut s = make_state();
+        s.open_host_setup();
+        s.set_host_source_text("spotify.exe".into());
+        s.submit_host();
+        assert_eq!(s.screen, Screen::Starting);
+
+        s.on_core_event(Event::Error("process not found".into()));
+        assert_eq!(s.screen, Screen::HostSetup);
+        assert_eq!(s.host_error.as_deref(), Some("process not found"));
+    }
+
+    #[test]
+    fn signalled_host_enters_dashboard_and_controls_room_code() {
+        let mut s = make_state().with_signal(Some(soundlane_core::api::DEFAULT_SIGNAL.into()));
+        s.open_host_setup();
+        s.set_host_source_text("spotify.exe".into());
+        let outs = s.submit_host();
+        assert!(outs.iter().any(|o| matches!(
+            o,
+            Out::Core(Command::Host(h)) if h.net.signal.as_deref() == Some(soundlane_core::api::DEFAULT_SIGNAL)
+        )));
+
+        let outs = s.on_core_event(Event::Hosting {
+            app: "spotify.exe".into(),
+            delay_ms: 400,
+            monitored: true,
+            note: None,
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+        assert!(!outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::NewInvite))));
+
+        let outs = s.on_core_event(Event::RoomCode {
+            code: "K7M-4QP".into(),
+            locked: false,
+        });
+        assert_eq!(s.room_code, "K7M-4QP");
+        assert!(!s.room_locked);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::CopyClipboard(c) if c == "K7M-4QP")));
+
+        let outs = s.toggle_room_lock();
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetRoomLocked(true)))));
+
+        let outs = s.regenerate_room_code();
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::RegenerateRoomCode))));
+    }
+
+    #[test]
+    fn signalled_guest_joins_directly_with_short_room_code() {
+        let mut s = make_state().with_signal(Some(soundlane_core::api::DEFAULT_SIGNAL.into()));
+        s.open_join_setup();
+        s.join_invite_code = "k7m4qp".into();
+        let outs = s.submit_join();
+        assert_eq!(s.screen, Screen::Starting);
+        assert_eq!(s.starting_message, "Joining room...");
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::Join { invite, .. }) if invite == "k7m4qp")));
+
+        let _ = s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+    }
+
+    #[test]
+    fn now_playing_updates_track_and_resets_on_return() {
+        let mut s = make_state();
+        s.dirty_track = false;
+        let tr = TrackInfo {
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            art: Some(vec![1, 2, 3]),
+        };
+        let _ = s.on_core_event(Event::NowPlaying(Some(tr.clone())));
+        assert_eq!(s.track, Some(tr));
+        assert!(s.dirty_track);
+
+        s.dirty_track = false;
+        let _ = s.on_core_event(Event::NowPlaying(None));
+        assert!(s.track.is_none());
+        assert!(s.dirty_track);
+    }
+}

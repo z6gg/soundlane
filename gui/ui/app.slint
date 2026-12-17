@@ -1,0 +1,650 @@
+import { Theme } from "theme.slint";
+import {
+    ScreenSlot,
+    FramelessTopBar,
+    PrimaryButton,
+    SecondaryButton,
+    DangerButton,
+    TextInputBox,
+    ToastBanner,
+} from "components.slint";
+import { PasteIcon } from "icons.slint";
+import { WelcomeScreen } from "welcome.slint";
+import { HostSetupScreen, AppRow } from "host_setup.slint";
+import { JoinSetupScreen } from "join_setup.slint";
+import { ExchangeScreen, CopyCodeButton } from "exchange.slint";
+import { DashboardScreen, PeerRow } from "dashboard.slint";
+import { EndedScreen } from "ended.slint";
+
+export { AppRow, PeerRow }
+
+export component MainWindow inherits Window {
+    title: "SoundLane";
+    icon: @image-url("assets/icon.png");
+    default-font-family: "Google Sans Flex";
+    no-frame: true;
+    background: transparent;
+    preferred-width: 380px;
+    preferred-height: 620px;
+    min-width: 340px;
+    min-height: 540px;
+
+    // 0=Welcome, 1=HostSetup, 2=JoinSetup, 3=Starting, 4=ExchangeHost, 5=ExchangeGuest, 6=Dashboard, 7=Ended
+    in property <int> screen-id: 0;
+    in property <bool> mock-mode: false;
+    in property <bool> is-linux: false;
+
+    in-out property <string> display-name;
+    in property <string> starting-message: "Starting...";
+    in property <string> ended-reason: "";
+
+    // Host setup
+    in property <[AppRow]> apps;
+    in property <int> selected-app-idx: -1;
+    in-out property <string> host-source-text;
+    in-out property <string> host-bitrate-text: "128";
+    in property <bool> host-mute: false;
+    in property <bool> host-monitor: false;
+    in property <bool> host-direct: false;
+    in property <bool> host-advanced-open: false;
+    in property <string> host-error;
+
+    // Join setup
+    in-out property <string> join-invite-code;
+    in property <int> join-trim-ms: 0;
+    in property <string> join-error;
+
+    // Exchange & Add Invite modal
+    in property <string> invite-code;
+    in property <string> invite-preview;
+    in property <bool> code-copied: false;
+    in-out property <string> host-answer-input;
+    in property <string> answer-code;
+    in property <string> answer-preview;
+    in property <string> exchange-error;
+
+    // Dashboard
+    in property <bool> is-host: false;
+    in property <string> room-code;
+    in property <bool> room-locked: false;
+    in property <bool> room-code-copied: false;
+    in property <string> active-app-name: "Audio";
+    in property <string> active-app-kind: "generic";
+    in property <string> track-title: "";
+    in property <string> track-artist: "";
+    in property <image> track-art;
+    in property <bool> has-track-art: false;
+    in property <bool> sync-drawer-open: false;
+    in property <int> volume: 100;
+    in property <bool> can-media-control: false;
+    in property <[float]> wave-bars: [
+        0.2, 0.3, 0.4, 0.3, 0.5, 0.6, 0.4, 0.6, 0.7, 0.5,
+        0.7, 0.8, 0.6, 0.5, 0.6, 0.5, 0.4, 0.5, 0.3, 0.2
+    ];
+    in property <[PeerRow]> peers;
+
+    // Sync metrics
+    in property <string> rtt-text: "--";
+    in property <string> offset-text: "--";
+    in property <string> sync-error-text: "--";
+    in property <string> buffer-text: "--";
+    in property <string> counters-text: "Frames 0 · Resyncs 0 · Gaps 0";
+    in property <int> trim-ms: 0;
+
+    // Modal: 0=None, 1=AddInvite, 2=ConfirmKick, 3=ConfirmLeave, 4=ConfirmClose
+    in property <int> modal-id: 0;
+    in property <string> kick-peer-name;
+
+    // Toast
+    in property <string> toast-text;
+    in property <int> toast-kind: 0;
+
+    // Window controls
+    callback minimize-window();
+    callback close-window();
+
+    // Callbacks -> Rust
+    callback name-edited(string);
+    callback open-host-setup();
+    callback open-join-setup();
+    callback back-to-welcome();
+    callback refresh-apps();
+    callback select-app(int);
+    callback host-source-edited(string);
+    callback host-bitrate-edited(string);
+    callback host-mute-toggled(bool);
+    callback host-monitor-toggled(bool);
+    callback host-direct-toggled(bool);
+    callback toggle-host-advanced();
+    callback submit-host();
+
+    callback join-invite-edited(string);
+    callback paste-join-invite();
+    callback adjust-join-trim(int);
+    callback submit-join();
+
+    callback copy-code();
+    callback host-answer-edited(string);
+    callback paste-host-answer();
+    callback submit-answer();
+    callback cancel-exchange();
+
+    callback toggle-sync-drawer();
+    callback volume-changed(int);
+    callback prev-track();
+    callback play-pause();
+    callback next-track();
+    callback open-add-invite();
+    callback copy-room-code();
+    callback toggle-room-lock();
+    callback regenerate-room-code();
+    callback request-leave();
+    callback toggle-peer-media(int);
+    callback request-kick(int);
+    callback refresh-sync();
+    callback adjust-trim(int);
+
+    callback close-modal();
+    callback confirm-kick();
+    callback confirm-leave();
+    callback confirm-close();
+    callback return-to-welcome-from-ended();
+
+    // True rounded frameless window shell
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.radius-shell;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg-canvas;
+        clip: true;
+
+        ScreenSlot {
+            active: root.screen-id == 0;
+            WelcomeScreen {
+                width: 100%;
+                height: 100%;
+                display-name <=> root.display-name;
+                mock-mode: root.mock-mode;
+                name-edited(t) => { root.name-edited(t); }
+                open-host => { root.open-host-setup(); }
+                open-join => { root.open-join-setup(); }
+                minimize => { root.minimize-window(); }
+                close => { root.close-window(); }
+            }
+        }
+
+        ScreenSlot {
+            active: root.screen-id == 1;
+            HostSetupScreen {
+                width: 100%;
+                height: 100%;
+                apps: root.apps;
+                selected-app-idx: root.selected-app-idx;
+                source-text <=> root.host-source-text;
+                bitrate-text <=> root.host-bitrate-text;
+                mute-host: root.host-mute;
+                monitor-host: root.host-monitor;
+                direct-host: root.host-direct;
+                is-linux: root.is-linux;
+                advanced-open: root.host-advanced-open;
+                error-text: root.host-error;
+                back => { root.back-to-welcome(); }
+                refresh-apps => { root.refresh-apps(); }
+                select-app(i) => { root.select-app(i); }
+                source-edited(t) => { root.host-source-edited(t); }
+                bitrate-edited(t) => { root.host-bitrate-edited(t); }
+                mute-toggled(v) => { root.host-mute-toggled(v); }
+                monitor-toggled(v) => { root.host-monitor-toggled(v); }
+                direct-toggled(v) => { root.host-direct-toggled(v); }
+                toggle-advanced => { root.toggle-host-advanced(); }
+                submit => { root.submit-host(); }
+                minimize => { root.minimize-window(); }
+                close => { root.close-window(); }
+            }
+        }
+
+        ScreenSlot {
+            active: root.screen-id == 2;
+            JoinSetupScreen {
+                width: 100%;
+                height: 100%;
+                invite-code <=> root.join-invite-code;
+                display-name <=> root.display-name;
+                trim-ms: root.join-trim-ms;
+                error-text: root.join-error;
+                back => { root.back-to-welcome(); }
+                invite-edited(t) => { root.join-invite-edited(t); }
+                paste-invite => { root.paste-join-invite(); }
+                name-edited(t) => { root.name-edited(t); }
+                adjust-trim(d) => { root.adjust-join-trim(d); }
+                submit => { root.submit-join(); }
+                minimize => { root.minimize-window(); }
+                close => { root.close-window(); }
+            }
+        }
+
+        ScreenSlot {
+            active: root.screen-id == 3;
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+
+                FramelessTopBar {
+                    minimize => { root.minimize-window(); }
+                    close => { root.close-window(); }
+                    Rectangle {
+                        width: 28px;
+                        height: 4px;
+                        border-radius: 2px;
+                        y: (parent.height - self.height) / 2;
+                        background: Theme.bg-elevated;
+                    }
+                }
+
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 24px;
+                    spacing: 14px;
+                    alignment: center;
+
+                    Text {
+                        text: root.starting-message;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        SecondaryButton {
+                            width: 120px;
+                            label: "Cancel";
+                            clicked => { root.cancel-exchange(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        ScreenSlot {
+            active: root.screen-id == 4;
+            ExchangeScreen {
+                width: 100%;
+                height: 100%;
+                is-host: true;
+                active-app-name: root.active-app-name;
+                active-app-kind: root.active-app-kind;
+                outgoing-code: root.invite-code;
+                outgoing-preview: root.invite-preview;
+                code-copied: root.code-copied;
+                answer-input <=> root.host-answer-input;
+                error-text: root.exchange-error;
+                copy-code => { root.copy-code(); }
+                answer-edited(t) => { root.host-answer-edited(t); }
+                paste-answer => { root.paste-host-answer(); }
+                submit-answer => { root.submit-answer(); }
+                cancel => { root.cancel-exchange(); }
+                minimize => { root.minimize-window(); }
+                close => { root.close-window(); }
+            }
+        }
+
+        ScreenSlot {
+            active: root.screen-id == 5;
+            ExchangeScreen {
+                width: 100%;
+                height: 100%;
+                is-host: false;
+                active-app-name: root.active-app-name;
+                active-app-kind: root.active-app-kind;
+                outgoing-code: root.answer-code;
+                outgoing-preview: root.answer-preview;
+                code-copied: root.code-copied;
+                error-text: root.exchange-error;
+                copy-code => { root.copy-code(); }
+                cancel => { root.cancel-exchange(); }
+                minimize => { root.minimize-window(); }
+                close => { root.close-window(); }
+            }
+        }
+
+        ScreenSlot {
+            active: root.screen-id == 6;
+            DashboardScreen {
+                width: 100%;
+                height: 100%;
+                is-host: root.is-host;
+                room-code: root.room-code;
+                room-locked: root.room-locked;
+                room-code-copied: root.room-code-copied;
+                active-app-name: root.active-app-name;
+                active-app-kind: root.active-app-kind;
+                track-title: root.track-title;
+                track-artist: root.track-artist;
+                track-art: root.track-art;
+                has-track-art: root.has-track-art;
+                sync-drawer-open: root.sync-drawer-open;
+                volume: root.volume;
+                can-media-control: root.can-media-control;
+                wave-bars: root.wave-bars;
+                peers: root.peers;
+                rtt-text: root.rtt-text;
+                offset-text: root.offset-text;
+                sync-error-text: root.sync-error-text;
+                buffer-text: root.buffer-text;
+                counters-text: root.counters-text;
+                trim-ms: root.trim-ms;
+                toggle-sync-drawer => { root.toggle-sync-drawer(); }
+                volume-changed(v) => { root.volume-changed(v); }
+                prev-track => { root.prev-track(); }
+                play-pause => { root.play-pause(); }
+                next-track => { root.next-track(); }
+                open-add-invite => { root.open-add-invite(); }
+                copy-room-code => { root.copy-room-code(); }
+                toggle-room-lock => { root.toggle-room-lock(); }
+                regenerate-room-code => { root.regenerate-room-code(); }
+                request-leave => { root.request-leave(); }
+                toggle-peer-media(id) => { root.toggle-peer-media(id); }
+                request-kick(id) => { root.request-kick(id); }
+                refresh-sync => { root.refresh-sync(); }
+                adjust-trim(d) => { root.adjust-trim(d); }
+                minimize => { root.minimize-window(); }
+                close => { root.close-window(); }
+            }
+        }
+
+        ScreenSlot {
+            active: root.screen-id == 7;
+            EndedScreen {
+                width: 100%;
+                height: 100%;
+                reason-text: root.ended-reason;
+                back-to-welcome => { root.return-to-welcome-from-ended(); }
+                minimize => { root.minimize-window(); }
+                close => { root.close-window(); }
+            }
+        }
+
+        // Smoothly animated Modal overlay
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.scrim;
+            opacity: root.modal-id != 0 ? 1.0 : 0.0;
+            visible: self.opacity > 0.01;
+            animate opacity { duration: 200ms; easing: ease-out-quad; }
+
+            TouchArea {
+                enabled: root.modal-id != 0;
+                clicked => { root.close-modal(); }
+            }
+
+            VerticalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: root.modal-id != 0 ? 18px : 42px;
+                padding-bottom: 18px;
+                alignment: center;
+                animate padding-top { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                if root.modal-id != 0: Rectangle {
+                    height: modal-body.preferred-height;
+                    border-radius: 18px;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    background: Theme.bg-modal;
+                    drop-shadow-blur: 28px;
+                    drop-shadow-offset-y: 10px;
+                    drop-shadow-color: Theme.modal-shadow;
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    modal-body := VerticalLayout {
+                        width: 100%;
+                        padding: 16px;
+
+                        // Modal 1: Streamlined Invite a Friend sheet
+                        if root.modal-id == 1: VerticalLayout {
+                            spacing: 12px;
+
+                            Text {
+                                text: "Invite a Friend";
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+
+                            Text {
+                                text: "Share your invite code, then paste their reply code below.";
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+
+                            Rectangle {
+                                height: 34px;
+                                border-radius: 10px;
+                                background: Theme.bg-input;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                HorizontalLayout {
+                                    padding-left: 11px;
+                                    padding-right: 11px;
+                                    alignment: space-between;
+                                    Text {
+                                        text: root.invite-code != "" ? root.invite-preview : "Generating code...";
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        color: root.invite-code != "" ? Theme.text-primary : Theme.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if root.invite-code != "": Text {
+                                        text: "Ready";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: Theme.wave-on;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            CopyCodeButton {
+                                enabled: root.invite-code != "";
+                                copied: root.code-copied;
+                                idle-label: "Copy invite code";
+                                clicked => { root.copy-code(); }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                TextInputBox {
+                                    horizontal-stretch: 1;
+                                    text <=> root.host-answer-input;
+                                    placeholder: "Friend's reply code";
+                                    edited(t) => { root.host-answer-edited(t); }
+                                    accepted(_) => { root.submit-answer(); }
+                                }
+                                Rectangle {
+                                    width: 68px;
+                                    height: 38px;
+                                    border-radius: Theme.radius-md;
+                                    border-width: 1px;
+                                    border-color: mp-ta.has-hover ? Theme.border-strong : Theme.border;
+                                    background: mp-ta.pressed ? Theme.bg-hover : mp-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                                    animate background, border-color { duration: 150ms; }
+
+                                    mp-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.paste-host-answer(); }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 4px;
+                                        PasteIcon {
+                                            icon-size: 12px;
+                                            icon-color: Theme.text-primary;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                        Text {
+                                            text: "Paste";
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.exchange-error != "": Text {
+                                text: root.exchange-error;
+                                font-size: 12px;
+                                color: Theme.danger-text;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SecondaryButton {
+                                    horizontal-stretch: 1;
+                                    height: 38px;
+                                    label: "Cancel";
+                                    clicked => { root.close-modal(); }
+                                }
+                                PrimaryButton {
+                                    horizontal-stretch: 1;
+                                    height: 38px;
+                                    label: "Connect";
+                                    enabled: root.invite-code != "" && root.host-answer-input != "";
+                                    clicked => { root.submit-answer(); }
+                                }
+                            }
+                        }
+
+                        // Modal 2: Confirm Kick
+                        if root.modal-id == 2: VerticalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "Remove " + root.kick-peer-name + "?";
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+                            Text {
+                                text: "They will be disconnected from the room.";
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SecondaryButton {
+                                    horizontal-stretch: 1;
+                                    height: 38px;
+                                    label: "Cancel";
+                                    clicked => { root.close-modal(); }
+                                }
+                                DangerButton {
+                                    horizontal-stretch: 1;
+                                    label: "Remove";
+                                    clicked => { root.confirm-kick(); }
+                                }
+                            }
+                        }
+
+                        // Modal 3: Confirm Leave
+                        if root.modal-id == 3: VerticalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "Leave room?";
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+                            Text {
+                                text: root.is-host
+                                    ? "Leaving will end the session for everyone."
+                                    : "Playback will stop and you will return to start.";
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SecondaryButton {
+                                    horizontal-stretch: 1;
+                                    height: 38px;
+                                    label: "Stay";
+                                    clicked => { root.close-modal(); }
+                                }
+                                DangerButton {
+                                    horizontal-stretch: 1;
+                                    label: "Leave";
+                                    clicked => { root.confirm-leave(); }
+                                }
+                            }
+                        }
+
+                        // Modal 4: Confirm Close Window
+                        if root.modal-id == 4: VerticalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "Close SoundLane?";
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+                            Text {
+                                text: "You're in an active listening session.";
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SecondaryButton {
+                                    horizontal-stretch: 1;
+                                    height: 38px;
+                                    label: "Cancel";
+                                    clicked => { root.close-modal(); }
+                                }
+                                DangerButton {
+                                    horizontal-stretch: 1;
+                                    label: "Disconnect & Close";
+                                    clicked => { root.confirm-close(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Smoothly sliding Floating Toast
+        Rectangle {
+            x: 12px;
+            y: root.toast-text != "" ? (root.height - self.height - 12px) : (root.height + 8px);
+            width: max(0px, root.width - 24px);
+            height: 36px;
+            opacity: root.toast-text != "" ? 1.0 : 0.0;
+            visible: self.opacity > 0.01;
+            background: transparent;
+
+            animate y { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 200ms; easing: ease-out-quad; }
+
+            ToastBanner {
+                width: 100%;
+                text: root.toast-text;
+                kind: root.toast-kind;
+            }
+        }
+    }
+}
