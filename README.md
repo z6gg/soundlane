@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/z6gg/soundlane/releases"><img src="https://img.shields.io/badge/Release-v0.1.1-CCFF00?style=for-the-badge&labelColor=141416" alt="Release v0.1.1" /></a>
+  <a href="https://github.com/z6gg/soundlane/releases"><img src="https://img.shields.io/badge/Release-v0.1.2-CCFF00?style=for-the-badge&labelColor=141416" alt="Release v0.1.2" /></a>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-25252A?style=for-the-badge&labelColor=141416" alt="Platforms: Windows and Linux" />
   <img src="https://img.shields.io/badge/Rust-Slint%20%2B%20WebRTC-25252A?style=for-the-badge&labelColor=141416" alt="Built with Rust, Slint, and WebRTC" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-25252A?style=for-the-badge&labelColor=141416" alt="All Rights Reserved License" /></a>

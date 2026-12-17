@@ -11,6 +11,21 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ---
 
+## [v0.1.2] — 2026-12-17
+
+### Added
+- **GUI — Automatic Guest Reconnect & Drop Recovery (`gui/`):**
+  - Added automatic guest reconnect with cooldown and retry limit when a connection drops, paired with a soft-red connection-lost state, manual retry button, and leave-disconnected action.
+- **GUI — Dynamic Play/Pause State & Metadata Filtering (`gui/`):**
+  - Added separate `PlayIcon` and `PauseIcon` states driven by live playback activity (`is_playing`).
+  - Added `supports_track_metadata` to suppress leaked OS Now Playing metadata when streaming voice/comms or capture apps (Discord, Vesktop, Teams, Zoom, Slack, Skype, OBS, Streamlabs).
+
+### Changed
+- **GUI — Streamlined Dashboard & Theme Polish (`gui/`):**
+  - Simplified the Dashboard by removing the redundant sync metrics drawer and restoring balanced dark surface contrast (`#1D1D20` canvas / `#141416` surface).
+
+---
+
 ## [v0.1.1] — 2026-12-17
 
 ### Added

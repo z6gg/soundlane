@@ -242,41 +242,13 @@ impl AppRuntime {
             }
             s.dirty_track = false;
         }
-        window.set_sync_drawer_open(s.sync_drawer_open);
+        window.set_is_playing(s.is_playing);
         window.set_volume(s.volume as i32);
         window.set_can_media_control(s.can_use_media_controls());
-        window.set_trim_ms(s.trim_ms);
-
-        // Sync metrics
-        if let Some(lat) = &s.latency {
-            window.set_rtt_text(
-                lat.rtt_ms
-                    .map(|v| format!("{v:.0} ms"))
-                    .unwrap_or_else(|| "--".into())
-                    .into(),
-            );
-            window.set_offset_text(
-                lat.offset_ms
-                    .map(|v| format!("{v:+.1} ms"))
-                    .unwrap_or_else(|| "--".into())
-                    .into(),
-            );
-            window.set_sync_error_text(format!("{:+.1} ms", lat.sync_error_ms).into());
-            window.set_buffer_text(format!("{:.0} ms", lat.buffered_ms).into());
-            window.set_counters_text(
-                format!(
-                    "Frames {} · Resyncs {} · Gaps {}",
-                    lat.frames, lat.resyncs, lat.gaps
-                )
-                .into(),
-            );
-        } else {
-            window.set_rtt_text("--".into());
-            window.set_offset_text("--".into());
-            window.set_sync_error_text("--".into());
-            window.set_buffer_text(format!("{} ms", s.delay_ms).into());
-            window.set_counters_text("Frames 0 · Resyncs 0 · Gaps 0".into());
-        }
+        window.set_connection_lost(s.connection_lost);
+        window.set_reconnecting(s.reconnecting);
+        window.set_can_retry_reconnect(s.can_retry_reconnect());
+        window.set_reconnect_status(s.reconnect_status.clone().into());
 
         // Modal
         window.set_modal_id(s.modal.id());
@@ -539,10 +511,6 @@ fn main() -> Result<(), slint::PlatformError> {
         r.run_outs(outs, &w);
     });
 
-    bind!(on_toggle_sync_drawer, |r, w| {
-        let outs = r.state.toggle_sync_drawer();
-        r.run_outs(outs, &w);
-    });
     // Fast path for volume drags: update only the volume property (zero full UI re-sync / disk I/O)
     {
         let rt_c = rt.clone();
@@ -621,12 +589,12 @@ fn main() -> Result<(), slint::PlatformError> {
             r.state.request_kick(peer_id as u32);
         }
     });
-    bind!(on_refresh_sync, |r, w| {
-        let outs = r.state.refresh_sync();
+    bind!(on_retry_reconnect, |r, w| {
+        let outs = r.state.retry_reconnect();
         r.run_outs(outs, &w);
     });
-    bind!(on_adjust_trim, |r, w, delta| {
-        let outs = r.state.adjust_trim(delta);
+    bind!(on_leave_disconnected, |r, w| {
+        let outs = r.state.leave_disconnected();
         r.run_outs(outs, &w);
     });
 
@@ -710,6 +678,13 @@ fn main() -> Result<(), slint::PlatformError> {
 
             if r.state.on_tick() {
                 ui_changed = true;
+            }
+            let (rc_changed, rc_outs) = r.state.poll_reconnect();
+            if rc_changed {
+                ui_changed = true;
+            }
+            if !rc_outs.is_empty() {
+                r.run_outs(rc_outs, &w);
             }
             let save_outs = r.state.flush_debounced_save();
             if !save_outs.is_empty() {

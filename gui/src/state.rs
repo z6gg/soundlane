@@ -1,11 +1,14 @@
-use crate::apps::{describe_app, AppDescriptor};
+use crate::apps::{describe_app, supports_track_metadata, AppDescriptor};
 use crate::config::{default_system_name, GuiConfig};
 use soundlane_core::api::{
-    Command, Event, HostOptions, JoinOptions, LatencyInfo, NetOptions, PeerInfo, Permission, Role,
-    Source, TrackInfo, UpdateInfo, UpdateStatus,
+    Command, Event, HostOptions, JoinOptions, NetOptions, PeerInfo, Permission, Role, Source,
+    TrackInfo, UpdateInfo, UpdateStatus,
 };
 
 pub const WAVE_BAR_COUNT: usize = 20;
+pub const MAX_RECONNECT_ATTEMPTS: u8 = 3;
+const RECONNECT_COOLDOWN_SECS: [u32; 3] = [3, 5, 8];
+const TICKS_PER_SEC: u32 = 62;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -201,7 +204,11 @@ fn prettify_media_failure(raw: &str, on_host: bool) -> Option<String> {
     None
 }
 
-pub fn prettify_media_result(ok: bool, raw: &str) -> (String, ToastKind) {
+pub fn prettify_media_result(
+    ok: bool,
+    raw: &str,
+    play_pause_target: Option<bool>,
+) -> (String, ToastKind) {
     let cleaned = strip_trailing_parenthetical(raw);
     let lower = cleaned.to_ascii_lowercase();
 
@@ -221,9 +228,13 @@ pub fn prettify_media_result(ok: bool, raw: &str) -> (String, ToastKind) {
     }
 
     let msg = match classify_media_action(&lower) {
-        Some(MediaActionKind::PlayPause) => "Toggled play/pause".into(),
-        Some(MediaActionKind::NextTrack) => "Skipped to next track".into(),
-        Some(MediaActionKind::PrevTrack) => "Skipped to previous track".into(),
+        Some(MediaActionKind::PlayPause) => match play_pause_target {
+            Some(true) => "Playing".into(),
+            Some(false) => "Paused".into(),
+            None => "Play / Pause".into(),
+        },
+        Some(MediaActionKind::NextTrack) => "Next track".into(),
+        Some(MediaActionKind::PrevTrack) => "Previous track".into(),
         None => {
             if cleaned.is_empty() {
                 "Media control sent".into()
@@ -235,7 +246,7 @@ pub fn prettify_media_result(ok: bool, raw: &str) -> (String, ToastKind) {
     (msg, ToastKind::Success)
 }
 
-pub fn prettify_info_toast(raw: &str) -> (String, ToastKind) {
+pub fn prettify_info_toast(raw: &str, play_pause_target: Option<bool>) -> (String, ToastKind) {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("[media]") {
         let body = rest.trim();
@@ -258,17 +269,25 @@ pub fn prettify_info_toast(raw: &str) -> (String, ToastKind) {
             return match actor {
                 Some(peer) => {
                     let verb = match action {
-                        MediaActionKind::PlayPause => "toggled play/pause",
+                        MediaActionKind::PlayPause => match play_pause_target {
+                            Some(true) => "resumed playback",
+                            Some(false) => "paused playback",
+                            None => "toggled play/pause",
+                        },
                         MediaActionKind::NextTrack => "skipped to next track",
-                        MediaActionKind::PrevTrack => "skipped to previous track",
+                        MediaActionKind::PrevTrack => "went to previous track",
                     };
                     (format!("{peer} {verb}"), ToastKind::Info)
                 }
                 None => {
                     let text = match action {
-                        MediaActionKind::PlayPause => "Toggled play/pause",
-                        MediaActionKind::NextTrack => "Skipped to next track",
-                        MediaActionKind::PrevTrack => "Skipped to previous track",
+                        MediaActionKind::PlayPause => match play_pause_target {
+                            Some(true) => "Playing",
+                            Some(false) => "Paused",
+                            None => "Play / Pause",
+                        },
+                        MediaActionKind::NextTrack => "Next track",
+                        MediaActionKind::PrevTrack => "Previous track",
                     };
                     (text.into(), ToastKind::Success)
                 }
@@ -291,9 +310,13 @@ pub fn prettify_info_toast(raw: &str) -> (String, ToastKind) {
         let what = rest.trim().trim_end_matches('.').trim();
         let lower = what.to_ascii_lowercase();
         let msg = match classify_media_action(&lower) {
-            Some(MediaActionKind::PlayPause) => "Requesting play/pause…".into(),
-            Some(MediaActionKind::NextTrack) => "Requesting next track…".into(),
-            Some(MediaActionKind::PrevTrack) => "Requesting previous track…".into(),
+            Some(MediaActionKind::PlayPause) => match play_pause_target {
+                Some(true) => "Resuming…".into(),
+                Some(false) => "Pausing…".into(),
+                None => "Requesting play/pause…".into(),
+            },
+            Some(MediaActionKind::NextTrack) => "Skipping to next track…".into(),
+            Some(MediaActionKind::PrevTrack) => "Going to previous track…".into(),
             None if !what.is_empty() => format!("Requesting {what}…"),
             None => "Sending media request…".into(),
         };
@@ -421,10 +444,13 @@ pub struct GuiState {
     pub code_copied_ticks: u32,
 
     // Dashboard
-    pub sync_drawer_open: bool,
     pub active_app: String,
     pub host_monitored: bool,
     pub broadcast_muted: bool,
+    pub is_playing: bool,
+    play_toggle_lock_ticks: u32,
+    silence_ticks: u32,
+    pending_play_pause_target: Option<bool>,
     pub track: Option<TrackInfo>,
     pub delay_ms: u32,
     pub volume: u8,
@@ -432,7 +458,15 @@ pub struct GuiState {
     pub can_media: bool,
     pub can_stream: bool,
     pub peers: Vec<PeerInfo>,
-    pub latency: Option<LatencyInfo>,
+
+    // Guest auto-reconnect state
+    pub last_room_code: Option<String>,
+    user_leaving: bool,
+    pub connection_lost: bool,
+    pub reconnecting: bool,
+    pub reconnect_attempts: u8,
+    pub reconnect_cooldown_ticks: u32,
+    pub reconnect_status: String,
 
     // Live Switch App modal
     pub switch_source_text: String,
@@ -520,10 +554,13 @@ impl GuiState {
             answer_code: String::new(),
             exchange_error: None,
             code_copied_ticks: 0,
-            sync_drawer_open: false,
             active_app: String::new(),
             host_monitored: false,
             broadcast_muted: false,
+            is_playing: true,
+            play_toggle_lock_ticks: 0,
+            silence_ticks: 0,
+            pending_play_pause_target: None,
             track: None,
             delay_ms: 400,
             volume: config.volume,
@@ -531,7 +568,13 @@ impl GuiState {
             can_media: false,
             can_stream: false,
             peers: Vec::new(),
-            latency: None,
+            last_room_code: None,
+            user_leaving: false,
+            connection_lost: false,
+            reconnecting: false,
+            reconnect_attempts: 0,
+            reconnect_cooldown_ticks: 0,
+            reconnect_status: String::new(),
             switch_source_text: String::new(),
             switch_selected_idx: -1,
             switch_error: None,
@@ -601,7 +644,117 @@ impl GuiState {
     }
 
     pub fn can_use_media_controls(&self) -> bool {
-        self.is_host() || self.can_media
+        !self.connection_lost && (self.is_host() || self.can_media)
+    }
+
+    pub fn can_retry_reconnect(&self) -> bool {
+        self.connection_lost && !self.reconnecting && self.last_room_code.is_some()
+    }
+
+    fn zero_audio_state(&mut self) {
+        self.audio_level = 0.0;
+        self.audio_stale_ticks = 0;
+        self.audio_avg = 0.0;
+        self.audio_sustained = 0.0;
+        self.audio_prev_energy = 0.0;
+        self.audio_flux = 0.0;
+    }
+
+    fn clear_reconnect_state(&mut self) {
+        self.connection_lost = false;
+        self.reconnecting = false;
+        self.reconnect_attempts = 0;
+        self.reconnect_cooldown_ticks = 0;
+        self.reconnect_status.clear();
+    }
+
+    fn format_reconnect_countdown(&self) -> String {
+        let secs = self.reconnect_cooldown_ticks.div_ceil(TICKS_PER_SEC).max(1);
+        let next_attempt = (self.reconnect_attempts + 1).min(MAX_RECONNECT_ATTEMPTS);
+        format!("Connection lost · Retrying in {secs}s ({next_attempt}/{MAX_RECONNECT_ATTEMPTS})")
+    }
+
+    fn schedule_reconnect_or_exhaust(&mut self) {
+        if self.last_room_code.is_none() {
+            self.reconnecting = false;
+            self.reconnect_cooldown_ticks = 0;
+            self.reconnect_status = "Connection lost · Rejoin with a new invite".into();
+            return;
+        }
+        if self.reconnect_attempts < MAX_RECONNECT_ATTEMPTS {
+            let idx = (self.reconnect_attempts as usize).min(RECONNECT_COOLDOWN_SECS.len() - 1);
+            self.reconnecting = false;
+            self.reconnect_cooldown_ticks = RECONNECT_COOLDOWN_SECS[idx] * TICKS_PER_SEC;
+            self.reconnect_status = self.format_reconnect_countdown();
+        } else {
+            self.reconnecting = false;
+            self.reconnect_cooldown_ticks = 0;
+            self.reconnect_status =
+                format!("Connection lost · Retry limit reached ({MAX_RECONNECT_ATTEMPTS}/{MAX_RECONNECT_ATTEMPTS})");
+        }
+    }
+
+    fn start_reconnect_attempt(&mut self) -> Vec<Out> {
+        let Some(code) = self.last_room_code.clone() else {
+            return Vec::new();
+        };
+        self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
+        self.reconnecting = true;
+        self.reconnect_cooldown_ticks = 0;
+        self.reconnect_status = format!(
+            "Reconnecting ({}/{MAX_RECONNECT_ATTEMPTS})…",
+            self.reconnect_attempts.min(MAX_RECONNECT_ATTEMPTS)
+        );
+
+        let mut opts = JoinOptions::new(self.effective_name());
+        opts.net = NetOptions {
+            stun: self.stun.clone(),
+            signal: self.signal.clone(),
+            ..NetOptions::default()
+        };
+        opts.trim_ms = self.trim_ms;
+
+        vec![
+            Out::RespawnCore,
+            Out::Core(Command::Join {
+                invite: code,
+                options: opts,
+            }),
+        ]
+    }
+
+    pub fn poll_reconnect(&mut self) -> (bool, Vec<Out>) {
+        if !self.connection_lost || self.reconnecting || self.reconnect_cooldown_ticks == 0 {
+            return (false, Vec::new());
+        }
+        let prev_secs = self.reconnect_cooldown_ticks.div_ceil(TICKS_PER_SEC);
+        self.reconnect_cooldown_ticks -= 1;
+        if self.reconnect_cooldown_ticks == 0 {
+            let outs = self.start_reconnect_attempt();
+            return (true, outs);
+        }
+        let next_secs = self.reconnect_cooldown_ticks.div_ceil(TICKS_PER_SEC);
+        if next_secs != prev_secs {
+            self.reconnect_status = self.format_reconnect_countdown();
+            return (true, Vec::new());
+        }
+        (false, Vec::new())
+    }
+
+    pub fn retry_reconnect(&mut self) -> Vec<Out> {
+        if !self.can_retry_reconnect() {
+            return Vec::new();
+        }
+        if self.reconnect_attempts >= MAX_RECONNECT_ATTEMPTS {
+            self.reconnect_attempts = 0;
+        }
+        self.start_reconnect_attempt()
+    }
+
+    pub fn leave_disconnected(&mut self) -> Vec<Out> {
+        self.reset_session_fields();
+        self.screen = Screen::Welcome;
+        vec![Out::Core(Command::Quit), Out::RespawnCore]
     }
 
     pub fn set_toast(&mut self, text: impl Into<String>, kind: ToastKind) {
@@ -623,10 +776,13 @@ impl GuiState {
         self.room_code_copied_ticks = 0;
         self.host_error = None;
         self.join_error = None;
-        self.sync_drawer_open = false;
         self.active_app.clear();
         self.host_monitored = false;
         self.broadcast_muted = false;
+        self.is_playing = true;
+        self.play_toggle_lock_ticks = 0;
+        self.silence_ticks = 0;
+        self.pending_play_pause_target = None;
         self.track = None;
         self.switch_source_text.clear();
         self.switch_selected_idx = -1;
@@ -639,13 +795,10 @@ impl GuiState {
         self.can_media = false;
         self.can_stream = false;
         self.peers.clear();
-        self.latency = None;
-        self.audio_level = 0.0;
-        self.audio_stale_ticks = 0;
-        self.audio_avg = 0.0;
-        self.audio_sustained = 0.0;
-        self.audio_prev_energy = 0.0;
-        self.audio_flux = 0.0;
+        self.last_room_code = None;
+        self.user_leaving = false;
+        self.clear_reconnect_state();
+        self.zero_audio_state();
         self.wave_bars = [0.08; WAVE_BAR_COUNT];
         self.live_wave_bar = 0.08;
         self.modal = ModalKind::None;
@@ -767,8 +920,16 @@ impl GuiState {
         self.trim_ms = self.join_trim_ms;
 
         self.join_error = None;
+        self.user_leaving = false;
+        self.clear_reconnect_state();
         self.starting_from_host = false;
-        self.starting_message = if soundlane_core::signal::is_manual_invite(&invite) {
+        let is_manual = soundlane_core::signal::is_manual_invite(&invite);
+        self.last_room_code = if !is_manual && self.signal.is_some() {
+            Some(invite.clone())
+        } else {
+            None
+        };
+        self.starting_message = if is_manual {
             "Creating reply code...".into()
         } else {
             "Joining room...".into()
@@ -885,15 +1046,6 @@ impl GuiState {
         ]
     }
 
-    pub fn toggle_sync_drawer(&mut self) -> Vec<Out> {
-        self.sync_drawer_open = !self.sync_drawer_open;
-        if self.sync_drawer_open {
-            vec![Out::Core(Command::Status)]
-        } else {
-            Vec::new()
-        }
-    }
-
     pub fn set_volume(&mut self, vol: i32) -> Vec<Out> {
         let clamped = vol.clamp(0, 100) as u8;
         if clamped == self.volume {
@@ -921,42 +1073,43 @@ impl GuiState {
 
     pub fn play_pause(&mut self) -> Vec<Out> {
         if !self.can_use_media_controls() {
-            self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            if !self.connection_lost {
+                self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            }
             return Vec::new();
         }
+        let next = !self.is_playing;
+        self.is_playing = next;
+        self.play_toggle_lock_ticks = 90;
+        self.silence_ticks = 0;
+        self.pending_play_pause_target = Some(next);
         vec![Out::Core(Command::PlayPause)]
     }
 
     pub fn next_track(&mut self) -> Vec<Out> {
         if !self.can_use_media_controls() {
-            self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            if !self.connection_lost {
+                self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            }
             return Vec::new();
         }
+        self.is_playing = true;
+        self.play_toggle_lock_ticks = 90;
+        self.silence_ticks = 0;
         vec![Out::Core(Command::NextTrack)]
     }
 
     pub fn prev_track(&mut self) -> Vec<Out> {
         if !self.can_use_media_controls() {
-            self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            if !self.connection_lost {
+                self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+            }
             return Vec::new();
         }
+        self.is_playing = true;
+        self.play_toggle_lock_ticks = 90;
+        self.silence_ticks = 0;
         vec![Out::Core(Command::PrevTrack)]
-    }
-
-    pub fn adjust_trim(&mut self, delta_ms: i32) -> Vec<Out> {
-        let next = (self.trim_ms + delta_ms).clamp(-2000, 2000);
-        self.trim_ms = next;
-        self.join_trim_ms = next;
-        let mut outs = vec![Out::SaveConfig(self.snapshot_config())];
-        if self.screen == Screen::Dashboard && !self.is_host() {
-            outs.push(Out::Core(Command::SetTrim(next)));
-            outs.push(Out::Core(Command::Status));
-        }
-        outs
-    }
-
-    pub fn refresh_sync(&mut self) -> Vec<Out> {
-        vec![Out::Core(Command::Status)]
     }
 
     pub fn open_add_invite(&mut self) -> Vec<Out> {
@@ -1161,6 +1314,10 @@ impl GuiState {
 
     pub fn confirm_leave(&mut self) -> Vec<Out> {
         self.modal = ModalKind::None;
+        if self.connection_lost {
+            return self.leave_disconnected();
+        }
+        self.user_leaving = true;
         vec![
             Out::SaveConfig(self.snapshot_config()),
             Out::Core(Command::Quit),
@@ -1169,7 +1326,7 @@ impl GuiState {
 
     /// Returns `(allow_immediate_close, side_effects)`.
     pub fn request_close(&mut self) -> (bool, Vec<Out>) {
-        if self.is_session_active() {
+        if self.is_session_active() && !self.connection_lost {
             self.modal = ModalKind::ConfirmClose;
             (false, Vec::new())
         } else {
@@ -1179,6 +1336,7 @@ impl GuiState {
 
     pub fn confirm_close(&mut self) -> Vec<Out> {
         self.modal = ModalKind::None;
+        self.user_leaving = true;
         vec![
             Out::SaveConfig(self.snapshot_config()),
             Out::Core(Command::Quit),
@@ -1241,10 +1399,31 @@ impl GuiState {
             self.wave_tick = self.wave_tick.wrapping_add(1);
             let t = self.wave_tick as f32 * 0.14;
 
+            if self.play_toggle_lock_ticks > 0 {
+                self.play_toggle_lock_ticks -= 1;
+            }
+
             self.audio_stale_ticks = self.audio_stale_ticks.saturating_add(1);
             if self.audio_stale_ticks > 4 {
                 // Smooth decay only once audio actually pauses/stops (~64ms without a fresh sample)
                 self.audio_level *= 0.84;
+            }
+
+            // Track live playback state from audio activity when not locked right after a manual toggle
+            if !self.broadcast_muted && !self.connection_lost && self.play_toggle_lock_ticks == 0 {
+                if self.audio_level > 0.015 {
+                    self.silence_ticks = 0;
+                    if !self.is_playing {
+                        self.is_playing = true;
+                        ui_changed = true;
+                    }
+                } else {
+                    self.silence_ticks = self.silence_ticks.saturating_add(1);
+                    if self.silence_ticks == 75 && self.is_playing {
+                        self.is_playing = false;
+                        ui_changed = true;
+                    }
+                }
             }
 
             let energy = shape_audio_energy(self.audio_level);
@@ -1312,19 +1491,28 @@ impl GuiState {
                 self.active_app = app;
                 self.host_monitored = monitored;
                 self.broadcast_muted = false;
+                self.is_playing = true;
+                self.play_toggle_lock_ticks = 0;
+                self.silence_ticks = 0;
+                self.pending_play_pause_target = None;
                 self.delay_ms = delay_ms;
+                self.user_leaving = false;
+                self.clear_reconnect_state();
+                self.last_room_code = None;
                 self.handoff_pending = false;
                 self.handoff_target_name.clear();
                 self.handoff_error = None;
                 if promoted_in_room {
                     self.can_media = false;
                     self.can_stream = false;
-                    self.latency = None;
                     self.track = None;
                     self.dirty_track = true;
                     if matches!(self.modal, ModalKind::IncomingHandoff { .. }) {
                         self.modal = ModalKind::None;
                     }
+                } else if !supports_track_metadata(&self.active_app) {
+                    self.track = None;
+                    self.dirty_track = true;
                 }
                 if let Some(n) = note {
                     self.set_toast(n, ToastKind::Info);
@@ -1380,9 +1568,16 @@ impl GuiState {
             }
             Event::Connected { app } => {
                 let was_host = self.role == Some(Role::Host);
+                let was_disconnected = self.connection_lost;
                 self.role = Some(Role::Guest);
                 self.active_app = app;
                 self.screen = Screen::Dashboard;
+                self.is_playing = true;
+                self.play_toggle_lock_ticks = 0;
+                self.silence_ticks = 0;
+                self.pending_play_pause_target = None;
+                self.user_leaving = false;
+                self.clear_reconnect_state();
                 self.handoff_pending = false;
                 self.handoff_target_name.clear();
                 self.can_media = false;
@@ -1397,7 +1592,7 @@ impl GuiState {
                     self.room_code_copied_ticks = 0;
                     self.host_monitored = false;
                     self.broadcast_muted = false;
-                    self.latency = None;
+                    self.last_room_code = None;
                     if matches!(
                         self.modal,
                         ModalKind::AddInvite
@@ -1408,10 +1603,10 @@ impl GuiState {
                         self.modal = ModalKind::None;
                     }
                 }
-                vec![
-                    Out::Core(Command::SetVolume(self.volume)),
-                    Out::Core(Command::Status),
-                ]
+                if was_disconnected {
+                    self.set_toast("Reconnected", ToastKind::Success);
+                }
+                vec![Out::Core(Command::SetVolume(self.volume))]
             }
             Event::PeerJoined { id, name } => {
                 if self.screen == Screen::ExchangeHost {
@@ -1454,7 +1649,6 @@ impl GuiState {
             }
             Event::Latency(info) => {
                 self.trim_ms = info.trim_ms;
-                self.latency = Some(info);
                 Vec::new()
             }
             Event::AudioLevel(level) => {
@@ -1468,7 +1662,11 @@ impl GuiState {
                 Vec::new()
             }
             Event::NowPlaying(track) => {
-                self.track = track;
+                self.track = if supports_track_metadata(&self.active_app) {
+                    track
+                } else {
+                    None
+                };
                 self.dirty_track = true;
                 Vec::new()
             }
@@ -1521,7 +1719,18 @@ impl GuiState {
                 Vec::new()
             }
             Event::MediaResult { ok, message } => {
-                let (pretty, kind) = prettify_media_result(ok, &message);
+                let target = if message.to_ascii_lowercase().contains("play") {
+                    self.pending_play_pause_target.take()
+                } else {
+                    None
+                };
+                if !ok {
+                    if let Some(t) = target {
+                        self.is_playing = !t;
+                        self.play_toggle_lock_ticks = 0;
+                    }
+                }
+                let (pretty, kind) = prettify_media_result(ok, &message, target);
                 self.set_toast(pretty, kind);
                 Vec::new()
             }
@@ -1588,7 +1797,31 @@ impl GuiState {
                 Vec::new()
             }
             Event::Info(msg) => {
-                let (pretty, kind) = prettify_info_toast(&msg);
+                let trimmed = msg.trim();
+                let target = if let Some(rest) = trimmed.strip_prefix("[media]") {
+                    let body = rest.trim();
+                    if body.to_ascii_lowercase().contains("play") {
+                        if body.contains(": ") {
+                            // Peer triggered play/pause on host
+                            let next = !self.is_playing;
+                            self.is_playing = next;
+                            self.play_toggle_lock_ticks = 90;
+                            self.silence_ticks = 0;
+                            Some(next)
+                        } else {
+                            self.pending_play_pause_target.take()
+                        }
+                    } else {
+                        None
+                    }
+                } else if trimmed.starts_with("asked the host for ")
+                    && trimmed.to_ascii_lowercase().contains("play")
+                {
+                    self.pending_play_pause_target
+                } else {
+                    None
+                };
+                let (pretty, kind) = prettify_info_toast(&msg, target);
                 self.set_toast(pretty, kind);
                 Vec::new()
             }
@@ -1599,6 +1832,8 @@ impl GuiState {
                 self.handoff_error = None;
                 match role {
                     Role::Host => {
+                        self.last_room_code = None;
+                        self.clear_reconnect_state();
                         if matches!(
                             self.modal,
                             ModalKind::IncomingHandoff { .. } | ModalKind::ConfirmHandoff { .. }
@@ -1621,7 +1856,7 @@ impl GuiState {
                             self.broadcast_muted = false;
                             self.can_media = false;
                             self.can_stream = false;
-                            self.latency = None;
+                            self.last_room_code = None;
                             self.track = None;
                             self.dirty_track = true;
                             if matches!(
@@ -1634,10 +1869,7 @@ impl GuiState {
                                 self.modal = ModalKind::None;
                             }
                             if self.screen == Screen::Dashboard {
-                                return vec![
-                                    Out::Core(Command::SetVolume(self.volume)),
-                                    Out::Core(Command::Status),
-                                ];
+                                return vec![Out::Core(Command::SetVolume(self.volume))];
                             }
                         }
                         Vec::new()
@@ -1645,6 +1877,11 @@ impl GuiState {
                 }
             }
             Event::ConnectFailed { diagnosis } => {
+                if self.screen == Screen::Dashboard && self.connection_lost && self.reconnecting {
+                    self.reconnecting = false;
+                    self.schedule_reconnect_or_exhaust();
+                    return Vec::new();
+                }
                 match self.screen {
                     Screen::ExchangeHost | Screen::ExchangeGuest => {
                         self.exchange_error = Some(diagnosis.clone());
@@ -1672,6 +1909,11 @@ impl GuiState {
                     .contains("permission to control media")
                 {
                     self.set_toast("Ask the host to enable Media control", ToastKind::Warning);
+                    return Vec::new();
+                }
+                if self.screen == Screen::Dashboard && self.connection_lost && self.reconnecting {
+                    self.reconnecting = false;
+                    self.schedule_reconnect_or_exhaust();
                     return Vec::new();
                 }
                 match self.screen {
@@ -1710,7 +1952,29 @@ impl GuiState {
                 Vec::new()
             }
             Event::Ended { reason } => {
+                let host_ended = reason.to_ascii_lowercase().contains("host ended");
+                if self.screen == Screen::Dashboard
+                    && self.role == Some(Role::Guest)
+                    && !self.user_leaving
+                    && !host_ended
+                {
+                    self.modal = ModalKind::None;
+                    self.zero_audio_state();
+                    if self.connection_lost && self.reconnecting {
+                        self.reconnecting = false;
+                        self.schedule_reconnect_or_exhaust();
+                    } else if !self.connection_lost {
+                        self.connection_lost = true;
+                        self.reconnecting = false;
+                        self.reconnect_attempts = 0;
+                        self.schedule_reconnect_or_exhaust();
+                        self.set_toast("Connection lost", ToastKind::Error);
+                    }
+                    return Vec::new();
+                }
                 self.modal = ModalKind::None;
+                self.user_leaving = false;
+                self.clear_reconnect_state();
                 self.ended_reason = if reason.trim().is_empty() {
                     "Session ended".into()
                 } else {
@@ -1922,7 +2186,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_level_drives_waveform_bars_and_sync_drawer_toggles() {
+    fn audio_level_drives_waveform_bars_and_playback_state() {
         let mut s = make_state();
         s.role = Some(Role::Host);
         s.screen = Screen::Dashboard;
@@ -1931,15 +2195,31 @@ mod tests {
         s.on_core_event(Event::AudioLevel(0.95));
         s.on_tick();
         assert!(s.wave_bars[WAVE_BAR_COUNT / 2] > baseline);
+        assert!(s.is_playing);
 
-        assert!(!s.sync_drawer_open);
-        let outs = s.toggle_sync_drawer();
-        assert!(s.sync_drawer_open);
-        assert!(outs.iter().any(|o| matches!(o, Out::Core(Command::Status))));
+        // Clicking Play/Pause toggles state immediately and updates alert text
+        let outs = s.play_pause();
+        assert!(!s.is_playing);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::PlayPause))));
+        let _ = s.on_core_event(Event::Info(
+            "[media] sent the media play/pause key (Windows applies it to whichever player is current)".into(),
+        ));
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("Paused", ToastKind::Success))
+        );
 
-        let outs = s.toggle_sync_drawer();
-        assert!(!s.sync_drawer_open);
-        assert!(outs.is_empty());
+        let _ = s.play_pause();
+        assert!(s.is_playing);
+        let _ = s.on_core_event(Event::Info(
+            "[media] sent the media play/pause key (Windows applies it to whichever player is current)".into(),
+        ));
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("Playing", ToastKind::Success))
+        );
     }
 
     #[test]
@@ -1981,13 +2261,6 @@ mod tests {
             .next_track()
             .iter()
             .any(|o| matches!(o, Out::Core(Command::NextTrack))));
-
-        let outs = s.adjust_trim(20);
-        assert_eq!(s.trim_ms, 30);
-        assert!(outs
-            .iter()
-            .any(|o| matches!(o, Out::Core(Command::SetTrim(30)))));
-        assert!(outs.iter().any(|o| matches!(o, Out::SaveConfig(_))));
 
         let outs = s.on_core_event(Event::HandoffRequested {
             from: "host".into(),
@@ -2333,13 +2606,13 @@ mod tests {
     fn media_control_alerts_are_prettified_for_host_and_guest() {
         let mut s = make_state();
 
-        // Windows host local media info
+        // Windows host local media info (no pending toggle -> clean Play / Pause)
         let _ = s.on_core_event(Event::Info(
             "[media] sent the media play/pause key (Windows applies it to whichever player is current)".into(),
         ));
         assert_eq!(
             s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
-            Some(("Toggled play/pause", ToastKind::Success))
+            Some(("Play / Pause", ToastKind::Success))
         );
 
         let _ = s.on_core_event(Event::Info(
@@ -2347,7 +2620,7 @@ mod tests {
         ));
         assert_eq!(
             s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
-            Some(("Skipped to next track", ToastKind::Success))
+            Some(("Next track", ToastKind::Success))
         );
 
         // Host notification when a peer triggers media control
@@ -2356,7 +2629,7 @@ mod tests {
         ));
         assert_eq!(
             s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
-            Some(("alice skipped to previous track", ToastKind::Info))
+            Some(("alice went to previous track", ToastKind::Info))
         );
 
         // Guest pending media request
@@ -2375,7 +2648,7 @@ mod tests {
         });
         assert_eq!(
             s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
-            Some(("Skipped to next track", ToastKind::Success))
+            Some(("Next track", ToastKind::Success))
         );
 
         let _ = s.on_core_event(Event::MediaResult {
@@ -2486,7 +2759,7 @@ mod tests {
             Some("Waiting for alice to accept…")
         );
 
-        // Role swap to Guest clears host-only state and applies guest volume/sync
+        // Role swap to Guest clears host-only state and applies guest volume
         let outs = s.on_core_event(Event::RoleChanged(Role::Guest));
         assert_eq!(s.role, Some(Role::Guest));
         assert!(!s.handoff_pending);
@@ -2495,7 +2768,6 @@ mod tests {
         assert!(outs
             .iter()
             .any(|o| matches!(o, Out::Core(Command::SetVolume(80)))));
-        assert!(outs.iter().any(|o| matches!(o, Out::Core(Command::Status))));
     }
 
     #[test]
@@ -2601,5 +2873,107 @@ mod tests {
         assert!(outs
             .iter()
             .any(|o| matches!(o, Out::Core(Command::DeclineHandoff))));
+    }
+
+    #[test]
+    fn discord_suppresses_leaked_now_playing_metadata() {
+        let mut s = make_state();
+        let _ = s.on_core_event(Event::Hosting {
+            app: "Discord.exe".into(),
+            delay_ms: 400,
+            monitored: false,
+            note: None,
+        });
+        let _ = s.on_core_event(Event::NowPlaying(Some(TrackInfo {
+            title: "Leaked Spotify Song".into(),
+            artist: "Artist".into(),
+            art: Some(vec![1, 2, 3]),
+        })));
+        assert!(s.track.is_none());
+
+        // Switching to Spotify allows NowPlaying normally
+        let _ = s.on_core_event(Event::SourceChanged {
+            app: "spotify.exe".into(),
+        });
+        let _ = s.on_core_event(Event::NowPlaying(Some(TrackInfo {
+            title: "Real Track".into(),
+            artist: "Artist".into(),
+            art: None,
+        })));
+        assert!(s.track.is_some());
+    }
+
+    #[test]
+    fn guest_connection_drop_auto_retries_with_cooldown_and_limit() {
+        let mut s = make_state().with_signal(Some(soundlane_core::api::DEFAULT_SIGNAL.into()));
+        s.open_join_setup();
+        s.join_invite_code = "K7M-4QP".into();
+        let _ = s.submit_join();
+        let _ = s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert!(!s.connection_lost);
+
+        // Unexpected drop keeps guest on Dashboard in soft-red offline state & schedules retry 1/3
+        let _ = s.on_core_event(Event::Ended {
+            reason: "connection Failed".into(),
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+        assert!(s.connection_lost);
+        assert!(!s.reconnecting);
+        assert_eq!(s.reconnect_attempts, 0);
+        assert!(s.reconnect_cooldown_ticks > 0);
+        assert!(s.reconnect_status.contains("1/3"));
+
+        // Tick down cooldown until attempt 1 fires
+        let mut fired = Vec::new();
+        while s.reconnect_cooldown_ticks > 0 {
+            let (_, outs) = s.poll_reconnect();
+            if !outs.is_empty() {
+                fired = outs;
+            }
+        }
+        assert!(s.reconnecting);
+        assert_eq!(s.reconnect_attempts, 1);
+        assert!(fired.iter().any(|o| matches!(o, Out::RespawnCore)));
+        assert!(fired
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::Join { invite, .. }) if invite == "K7M-4QP")));
+
+        // Exhaust remaining auto-retries (2 and 3)
+        for expected in 2..=MAX_RECONNECT_ATTEMPTS {
+            let _ = s.on_core_event(Event::ConnectFailed {
+                diagnosis: "timeout".into(),
+            });
+            assert!(!s.reconnecting);
+            assert!(s.reconnect_cooldown_ticks > 0);
+            while s.reconnect_cooldown_ticks > 0 {
+                let _ = s.poll_reconnect();
+            }
+            assert_eq!(s.reconnect_attempts, expected);
+        }
+
+        // After attempt 3 fails, stops auto-retrying (limit reached)
+        let _ = s.on_core_event(Event::ConnectFailed {
+            diagnosis: "timeout".into(),
+        });
+        assert!(!s.reconnecting);
+        assert_eq!(s.reconnect_cooldown_ticks, 0);
+        assert!(s.reconnect_status.contains("limit reached"));
+        assert!(s.can_retry_reconnect());
+
+        // Manual retry succeeds -> clears connection_lost cleanly
+        let outs = s.retry_reconnect();
+        assert!(s.reconnecting);
+        assert!(outs.iter().any(|o| matches!(o, Out::RespawnCore)));
+        let _ = s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert!(!s.connection_lost);
+        assert!(!s.reconnecting);
+        assert_eq!(
+            s.toast.as_ref().map(|t| t.text.as_str()),
+            Some("Reconnected")
+        );
     }
 }

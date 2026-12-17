@@ -83,7 +83,7 @@ export component MainWindow inherits Window {
     in property <string> track-artist: "";
     in property <image> track-art;
     in property <bool> has-track-art: false;
-    in property <bool> sync-drawer-open: false;
+    in property <bool> is-playing: true;
     in property <int> volume: 100;
     in property <bool> can-media-control: false;
     in property <[float]> wave-bars: [
@@ -93,13 +93,11 @@ export component MainWindow inherits Window {
     in property <float> live-wave-bar: 0.08;
     in property <[PeerRow]> peers;
 
-    // Sync metrics
-    in property <string> rtt-text: "--";
-    in property <string> offset-text: "--";
-    in property <string> sync-error-text: "--";
-    in property <string> buffer-text: "--";
-    in property <string> counters-text: "Frames 0 · Resyncs 0 · Gaps 0";
-    in property <int> trim-ms: 0;
+    // Guest connection-lost & auto-reconnect state
+    in property <bool> connection-lost: false;
+    in property <bool> reconnecting: false;
+    in property <bool> can-retry-reconnect: false;
+    in property <string> reconnect-status: "";
 
     // Modal: 0=None, 1=AddInvite, 2=ConfirmKick, 3=ConfirmLeave, 4=ConfirmClose, 5=SwitchApp, 6=ConfirmHandoff, 7=IncomingHandoff
     in property <int> modal-id: 0;
@@ -151,7 +149,6 @@ export component MainWindow inherits Window {
     callback submit-answer();
     callback cancel-exchange();
 
-    callback toggle-sync-drawer();
     callback volume-changed(int);
     callback toggle-broadcast-mute();
     callback open-switch-app();
@@ -169,8 +166,8 @@ export component MainWindow inherits Window {
     callback toggle-peer-media(int);
     callback request-handoff(int);
     callback request-kick(int);
-    callback refresh-sync();
-    callback adjust-trim(int);
+    callback retry-reconnect();
+    callback leave-disconnected();
 
     callback close-modal();
     callback confirm-kick();
@@ -368,7 +365,7 @@ export component MainWindow inherits Window {
                 track-artist: root.track-artist;
                 track-art: root.track-art;
                 has-track-art: root.has-track-art;
-                sync-drawer-open: root.sync-drawer-open;
+                is-playing: root.is-playing;
                 volume: root.volume;
                 can-media-control: root.can-media-control;
                 wave-bars: root.wave-bars;
@@ -376,13 +373,10 @@ export component MainWindow inherits Window {
                 peers: root.peers;
                 handoff-pending: root.handoff-pending;
                 handoff-target-name: root.handoff-target-name;
-                rtt-text: root.rtt-text;
-                offset-text: root.offset-text;
-                sync-error-text: root.sync-error-text;
-                buffer-text: root.buffer-text;
-                counters-text: root.counters-text;
-                trim-ms: root.trim-ms;
-                toggle-sync-drawer => { root.toggle-sync-drawer(); }
+                connection-lost: root.connection-lost;
+                reconnecting: root.reconnecting;
+                can-retry-reconnect: root.can-retry-reconnect;
+                reconnect-status: root.reconnect-status;
                 volume-changed(v) => { root.volume-changed(v); }
                 toggle-broadcast-mute => { root.toggle-broadcast-mute(); }
                 open-switch-app => { root.open-switch-app(); }
@@ -397,8 +391,8 @@ export component MainWindow inherits Window {
                 toggle-peer-media(id) => { root.toggle-peer-media(id); }
                 request-handoff(id) => { root.request-handoff(id); }
                 request-kick(id) => { root.request-kick(id); }
-                refresh-sync => { root.refresh-sync(); }
-                adjust-trim(d) => { root.adjust-trim(d); }
+                retry-reconnect => { root.retry-reconnect(); }
+                leave-disconnected => { root.leave-disconnected(); }
                 minimize => { root.minimize-window(); }
                 close => { root.close-window(); }
             }

@@ -5,6 +5,36 @@ pub struct AppDescriptor {
     pub raw: String,
 }
 
+pub fn supports_track_metadata(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let stem = lower
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&lower)
+        .strip_suffix(".exe")
+        .unwrap_or(&lower);
+    !matches!(
+        stem,
+        "discord"
+            | "discordptb"
+            | "discordcanary"
+            | "vesktop"
+            | "teams"
+            | "ms-teams"
+            | "zoom"
+            | "slack"
+            | "skype"
+            | "obs"
+            | "obs64"
+            | "obs32"
+            | "streamlabs"
+    ) && !stem.contains("discord")
+}
+
 pub fn describe_app(raw: &str) -> AppDescriptor {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();

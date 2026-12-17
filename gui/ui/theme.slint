@@ -7,9 +7,9 @@ import { Palette } from "std-widgets.slint";
 export global Theme {
     out property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
 
-    // Surfaces — follows system: Dark #0E0E10 | Light Chalk White #F5F4EF
-    out property <color> bg-canvas: root.is-dark ? #0E0E10 : #F5F4EF;
-    out property <color> bg-surface: root.is-dark ? #151518 : #FFFFFF;
+    // Surfaces — follows system: Dark #1D1D20 | Light Chalk White #F5F4EF
+    out property <color> bg-canvas: root.is-dark ? #1D1D20 : #F5F4EF;
+    out property <color> bg-surface: root.is-dark ? #141416 : #FFFFFF;
     out property <color> bg-elevated: root.is-dark ? #25252A : #EAE8E0;
     out property <color> bg-hover: root.is-dark ? #303038 : #DFDDD4;
     out property <color> bg-input: root.is-dark ? #18181C : #FAF9F5;
@@ -49,6 +49,12 @@ export global Theme {
 
     out property <color> live-bg: root.is-dark ? #1D2B12 : #ECFDF5;
     out property <color> live-fg: root.is-dark ? #CCFF00 : #065F46;
+
+    // Soft-red connection-lost accent (keeps SoundLane logo untouched)
+    out property <color> drop-accent: root.is-dark ? #DF6470 : #C84B57;
+    out property <color> drop-border: root.is-dark ? #6B2D35 : #E5A0A8;
+    out property <color> drop-bg: root.is-dark ? #261619 : #FDF2F3;
+    out property <color> drop-on: #FFFFFF;
 
     // Radii
     out property <length> radius-sm: 8px;
