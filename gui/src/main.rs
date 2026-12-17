@@ -244,6 +244,7 @@ impl AppRuntime {
         }
         window.set_is_playing(s.is_playing);
         window.set_volume(s.volume as i32);
+        window.set_show_media_controls(s.supports_media_controls());
         window.set_can_media_control(s.can_use_media_controls());
         window.set_connection_lost(s.connection_lost);
         window.set_reconnecting(s.reconnecting);

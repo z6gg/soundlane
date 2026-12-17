@@ -11,6 +11,16 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ---
 
+## [v0.1.3] — 2026-12-17
+
+### Changed
+- **GUI — Adaptive-Peak Waveform Sensitivity (`gui/src/state.rs`):**
+  - Added an adaptive reference peak ceiling (`audio_peak`) so the 60 Hz waveform reaches full bar travel even at low-to-moderate listening volumes while retaining dynamic headroom on loud tracks without flat-clipping.
+- **GUI — Context-Aware Media Controls (`gui/`):**
+  - Hid and disabled Prev / Play-Pause / Next controls on the Dashboard when streaming non-music voice/comms or capture apps (Discord, Teams, Zoom, OBS, etc.) via `supports_media_controls()`.
+
+---
+
 ## [v0.1.2] — 2026-12-17
 
 ### Added

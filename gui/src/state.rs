@@ -9,6 +9,7 @@ pub const WAVE_BAR_COUNT: usize = 20;
 pub const MAX_RECONNECT_ATTEMPTS: u8 = 3;
 const RECONNECT_COOLDOWN_SECS: [u32; 3] = [3, 5, 8];
 const TICKS_PER_SEC: u32 = 62;
+const WAVE_MIN_REF_PEAK: f32 = 0.14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -121,16 +122,18 @@ pub fn short_code_preview(code: &str) -> String {
     format!("{head}…{tail}")
 }
 
-/// Maps a raw linear `AudioLevel` (`0.0..=1.0`) to a perceptually balanced waveform energy.
-/// Gently lifts moderate listening volumes while gating silence and keeping loud tracks dynamic.
-pub fn shape_audio_energy(raw_level: f32) -> f32 {
+/// Maps a raw linear `AudioLevel` (`0.0..=1.0`) to a normalized waveform energy using an
+/// adaptive reference peak (`ref_peak`), so music reaches full bar travel even at low listening
+/// volume while gating silence and preventing loud tracks from flat-clipping.
+pub fn shape_audio_energy(raw_level: f32, ref_peak: f32) -> f32 {
     const NOISE_FLOOR: f32 = 0.008;
     let raw = raw_level.clamp(0.0, 1.0);
     if raw <= NOISE_FLOOR {
         return 0.0;
     }
-    let normalized = (raw - NOISE_FLOOR) / (1.0 - NOISE_FLOOR);
-    normalized.powf(0.75).clamp(0.0, 1.0)
+    let scale = ref_peak.max(WAVE_MIN_REF_PEAK);
+    let normalized = ((raw - NOISE_FLOOR) / (scale - NOISE_FLOOR).max(0.05)).clamp(0.0, 1.0);
+    normalized.powf(0.85).clamp(0.0, 1.0)
 }
 
 fn capitalize_first(s: &str) -> String {
@@ -482,6 +485,7 @@ pub struct GuiState {
 
     // Real sound-reactive waveform state
     pub audio_level: f32,
+    pub audio_peak: f32,
     pub audio_stale_ticks: u8,
     pub audio_avg: f32,
     pub audio_sustained: f32,
@@ -584,6 +588,7 @@ impl GuiState {
             handoff_selected_idx: -1,
             handoff_error: None,
             audio_level: 0.0,
+            audio_peak: 0.20,
             audio_stale_ticks: 0,
             audio_avg: 0.0,
             audio_sustained: 0.0,
@@ -643,8 +648,14 @@ impl GuiState {
         self.role == Some(Role::Host)
     }
 
+    pub fn supports_media_controls(&self) -> bool {
+        supports_track_metadata(&self.active_app)
+    }
+
     pub fn can_use_media_controls(&self) -> bool {
-        !self.connection_lost && (self.is_host() || self.can_media)
+        !self.connection_lost
+            && self.supports_media_controls()
+            && (self.is_host() || self.can_media)
     }
 
     pub fn can_retry_reconnect(&self) -> bool {
@@ -653,6 +664,7 @@ impl GuiState {
 
     fn zero_audio_state(&mut self) {
         self.audio_level = 0.0;
+        self.audio_peak = 0.20;
         self.audio_stale_ticks = 0;
         self.audio_avg = 0.0;
         self.audio_sustained = 0.0;
@@ -1426,7 +1438,10 @@ impl GuiState {
                 }
             }
 
-            let energy = shape_audio_energy(self.audio_level);
+            // Gently relax adaptive peak ceiling back down toward the low-volume floor
+            self.audio_peak = (self.audio_peak * 0.994).max(WAVE_MIN_REF_PEAK);
+
+            let energy = shape_audio_energy(self.audio_level, self.audio_peak);
             // Continuous body responds to vocals, melodies, synths, and steady sound (not just kicks)
             self.audio_sustained += (energy - self.audio_sustained) * 0.55;
             // Adaptive baseline for percussive accents without starving non-beat content
@@ -1441,22 +1456,22 @@ impl GuiState {
                 }
                 let pos = idx as f32 / WAVE_BAR_COUNT as f32;
                 let dist = (pos - 0.5).abs() * 2.0;
-                let arch = 1.0 - dist * 0.28;
+                let arch = 1.0 - dist * 0.24;
 
                 // Blend sustained body, rapid modulation (flux), and percussive punch differently across bars
                 let bass_w = (1.0 - dist).clamp(0.0, 1.0);
                 let mid_w = (1.0 - (dist - 0.45).abs() * 2.0).clamp(0.0, 1.0);
                 let detail_w = dist.clamp(0.0, 1.0);
 
-                let body = self.audio_sustained * (0.58 + 0.16 * mid_w) + energy * 0.22;
+                let body = self.audio_sustained * (0.62 + 0.16 * mid_w) + energy * 0.24;
                 let detail = flux * (0.28 + 0.34 * detail_w);
                 let beat = punch * (0.20 + 0.32 * bass_w);
                 let combined = (body + detail + beat).clamp(0.0, 1.0);
 
-                let harmonic = 0.82
-                    + 0.12 * (t * 1.3 + idx as f32 * 0.85).sin()
-                    + 0.06 * (t * 2.7 - idx as f32 * 1.45).cos();
-                (0.08 + combined * 0.90 * arch * harmonic).clamp(0.08, 1.0)
+                let harmonic = 0.86
+                    + 0.10 * (t * 1.3 + idx as f32 * 0.85).sin()
+                    + 0.04 * (t * 2.7 - idx as f32 * 1.45).cos();
+                (0.08 + combined * 0.92 * arch * harmonic).clamp(0.08, 1.0)
             };
 
             for (i, bar) in self.wave_bars.iter_mut().enumerate() {
@@ -1653,7 +1668,11 @@ impl GuiState {
             }
             Event::AudioLevel(level) => {
                 let clamped = level.clamp(0.0, 1.0);
-                let next_energy = shape_audio_energy(clamped);
+                if clamped > self.audio_peak {
+                    // Adapt reference ceiling smoothly upward for louder tracks so peaks stay dynamic
+                    self.audio_peak += (clamped - self.audio_peak) * 0.25;
+                }
+                let next_energy = shape_audio_energy(clamped, self.audio_peak);
                 let delta = (next_energy - self.audio_prev_energy).abs();
                 self.audio_prev_energy = next_energy;
                 self.audio_flux = self.audio_flux.max((delta * 3.0).clamp(0.0, 1.0));
@@ -2671,21 +2690,21 @@ mod tests {
 
     #[test]
     fn waveform_sensitivity_is_balanced_instant_and_reacts_beyond_beats() {
-        assert_eq!(shape_audio_energy(0.0), 0.0);
-        assert_eq!(shape_audio_energy(0.006), 0.0);
+        assert_eq!(shape_audio_energy(0.0, 0.20), 0.0);
+        assert_eq!(shape_audio_energy(0.006, 0.20), 0.0);
 
-        // Moderate sensitivity: gently above raw linear at low volume without over-saturating
-        let low = shape_audio_energy(0.08);
+        // Low-to-moderate volume reaches near-full movement without needing 100% app volume
+        let moderate_peak = shape_audio_energy(0.20, 0.20);
         assert!(
-            low > 0.11 && low < 0.20,
-            "expected balanced low energy, got {low}"
+            moderate_peak > 0.95,
+            "expected full peak travel at moderate volume, got {moderate_peak}"
         );
 
-        // Loud audio retains dynamic headroom for peaks
-        let loud = shape_audio_energy(0.60);
+        // Adaptive peak ceiling keeps loud tracks dynamic instead of flat-clipping
+        let loud_mid = shape_audio_energy(0.45, 0.75);
         assert!(
-            loud > 0.62 && loud < 0.76,
-            "expected headroom at 0.60, got {loud}"
+            loud_mid > 0.55 && loud_mid < 0.75,
+            "expected dynamic headroom on loud tracks, got {loud_mid}"
         );
 
         // Instant reaction on tick 1 across BOTH center, outer bars, and the Live waveform blob
@@ -2693,27 +2712,34 @@ mod tests {
         s.role = Some(Role::Host);
         s.screen = Screen::Dashboard;
         let idle = s.wave_bars[0];
-        s.on_core_event(Event::AudioLevel(0.25));
+        s.on_core_event(Event::AudioLevel(0.20));
         s.on_tick();
         assert!(
-            s.wave_bars[0] > idle + 0.08,
-            "outer bar should react on first tick without ripple lag, got {}",
+            s.wave_bars[0] > idle + 0.30,
+            "outer bar should react strongly on first tick at moderate volume, got {}",
             s.wave_bars[0]
         );
         assert!(
-            s.live_wave_bar > idle + 0.08,
-            "live waveform blob should react on first tick, got {}",
+            s.live_wave_bar > idle + 0.30,
+            "live waveform blob should react strongly on first tick, got {}",
             s.live_wave_bar
+        );
+
+        // Center bar reaches near-full height at moderate volume (0.20)
+        assert!(
+            s.wave_bars[WAVE_BAR_COUNT / 2] > 0.75,
+            "center bar should reach high movement at moderate volume, got {}",
+            s.wave_bars[WAVE_BAR_COUNT / 2]
         );
 
         // Steady sustained audio (no kick transient) still drives visible movement
         for _ in 0..25 {
-            s.on_core_event(Event::AudioLevel(0.22));
+            s.on_core_event(Event::AudioLevel(0.16));
             s.on_tick();
         }
         assert!(
-            s.wave_bars[WAVE_BAR_COUNT / 2] > 0.22,
-            "steady non-beat audio should stay visibly active, got {}",
+            s.wave_bars[WAVE_BAR_COUNT / 2] > 0.55,
+            "steady non-beat audio at moderate volume should stay lively, got {}",
             s.wave_bars[WAVE_BAR_COUNT / 2]
         );
     }
@@ -2890,8 +2916,10 @@ mod tests {
             art: Some(vec![1, 2, 3]),
         })));
         assert!(s.track.is_none());
+        assert!(!s.supports_media_controls());
+        assert!(!s.can_use_media_controls());
 
-        // Switching to Spotify allows NowPlaying normally
+        // Switching to Spotify allows NowPlaying and media controls normally
         let _ = s.on_core_event(Event::SourceChanged {
             app: "spotify.exe".into(),
         });
@@ -2901,6 +2929,8 @@ mod tests {
             art: None,
         })));
         assert!(s.track.is_some());
+        assert!(s.supports_media_controls());
+        assert!(s.can_use_media_controls());
     }
 
     #[test]

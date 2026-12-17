@@ -85,6 +85,7 @@ export component MainWindow inherits Window {
     in property <bool> has-track-art: false;
     in property <bool> is-playing: true;
     in property <int> volume: 100;
+    in property <bool> show-media-controls: true;
     in property <bool> can-media-control: false;
     in property <[float]> wave-bars: [
         0.2, 0.3, 0.4, 0.3, 0.5, 0.6, 0.4, 0.6, 0.7, 0.5,
@@ -367,6 +368,7 @@ export component MainWindow inherits Window {
                 has-track-art: root.has-track-art;
                 is-playing: root.is-playing;
                 volume: root.volume;
+                show-media-controls: root.show-media-controls;
                 can-media-control: root.can-media-control;
                 wave-bars: root.wave-bars;
                 live-wave-bar: root.live-wave-bar;
