@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a crash, audio/sync issue, or connection problem in SoundLane
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting a bug! Please fill out the details below so we can reproduce it quickly.
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (PipeWire)
+        - Linux (PulseAudio)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frontend
+    attributes:
+      label: Binary / Frontend
+      options:
+        - Desktop GUI (soundlane-gui)
+        - Terminal CLI (soundlane-cli)
+        - Core library (soundlane-core)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: SoundLane Version
+      description: Run `soundlane-gui --version` or `soundlane --version`, or paste the release tag / commit SHA.
+      placeholder: e.g. 0.1.0-0fbdf78
+    validations:
+      required: true
+
+  - type: input
+    id: audio_app
+    attributes:
+      label: Audio Source / App (if applicable)
+      placeholder: e.g. Spotify, YouTube Music (Chrome), VLC, Input Device #2
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Launch SoundLane GUI
+        2. Host a room capturing Spotify
+        3. Friend joins with room code ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Messages / Diagnostics
+      description: Paste any error toast, connection diagnosis, or terminal output (remove any sensitive info).
+      render: text

@@ -124,7 +124,9 @@ cargo fmt -p soundlane-gui -- --check
 
 ---
 
-## Changelog & License
+## Contributing, Security & License
 
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules and local dev setup.
+- See [SECURITY.md](SECURITY.md) for SoundLane's encryption model and vulnerability reporting.
 - See [CHANGELOG.md](CHANGELOG.md) for a full history of changes.
 - Released under the [MIT License](LICENSE).

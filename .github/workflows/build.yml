@@ -9,12 +9,16 @@ on:
       - "LICENSE"
       - "assets/**"
       - ".gitignore"
+      - ".gitattributes"
+      - ".github/ISSUE_TEMPLATE/**"
   pull_request:
     paths-ignore:
       - "**.md"
       - "LICENSE"
       - "assets/**"
       - ".gitignore"
+      - ".gitattributes"
+      - ".github/ISSUE_TEMPLATE/**"
   workflow_dispatch:
 
 concurrency:
