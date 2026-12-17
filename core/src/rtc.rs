@@ -17,12 +17,32 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::RTCPeerConnection;
 
+/// Returns `true` only if the OS routing table has a global IPv6 path to the internet.
+/// Connecting a UDP socket sends no packets; it only queries the local routing table.
+/// Skipping `Udp6` on IPv4-only networks avoids webrtc-ice's 5 s IPv6 STUN gather timeout.
+fn has_ipv6_route() -> bool {
+    std::net::UdpSocket::bind("[::]:0")
+        .and_then(|s| {
+            s.connect("[2001:4860:4860::8888]:53")?;
+            s.local_addr()
+        })
+        .map(|addr| match addr.ip() {
+            std::net::IpAddr::V6(v6) => crate::code::useful_ip(&std::net::IpAddr::V6(v6)),
+            std::net::IpAddr::V4(_) => false,
+        })
+        .unwrap_or(false)
+}
+
 /// An explicit empty list = NO ice servers at all (pure P2P).
 pub async fn make_pc(net: &NetOptions) -> Result<Arc<RTCPeerConnection>> {
     let mut se = SettingEngine::default();
     let (ufrag, pwd) = random_ice_credentials();
     se.set_ice_credentials(ufrag, pwd);
-    se.set_network_types(vec![NetworkType::Udp4, NetworkType::Udp6]);
+    let mut net_types = vec![NetworkType::Udp4];
+    if has_ipv6_route() {
+        net_types.push(NetworkType::Udp6);
+    }
+    se.set_network_types(net_types);
     se.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
     // keep ICE probing for ~2 min so slow copy/paste doesn't kill the attempt
     se.set_ice_timeouts(

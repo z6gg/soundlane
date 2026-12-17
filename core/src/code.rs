@@ -318,6 +318,22 @@ pub fn unpack_code(code: &str, kind: char) -> Result<String> {
     Ok(sdp.join("\r\n") + "\r\n")
 }
 
+/// Split an unpacked SDP into `(sdp_without_candidates, candidate_values)`.
+/// Used by the guest to defer adding remote ICE candidates until after its own
+/// answer is gathered and published, avoiding premature 7-request ICE pair failure.
+pub fn split_sdp_candidates(sdp: &str) -> (String, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut cands = Vec::new();
+    for line in sdp.lines() {
+        if let Some(val) = line.strip_prefix("a=candidate:") {
+            cands.push(val.trim().to_string());
+        } else if line != "a=end-of-candidates" {
+            kept.push(line);
+        }
+    }
+    (kept.join("\r\n") + "\r\n", cands)
+}
+
 /// `(ip, type)` of every candidate line in an SDP.
 pub fn sdp_candidates(sdp: &str) -> Vec<(String, String)> {
     sdp.lines()
@@ -357,39 +373,27 @@ fn private_v4_net24(ip: &str) -> Option<[u8; 3]> {
     }
 }
 
-/// Human readable "why it probably failed" text (same advice as the Python tool).
+/// Concise, human-readable "why it probably failed" summary for UI display.
 pub fn diagnose(local_sdp: &str, remote_sdp: &str, stun: bool) -> String {
     let mine = sdp_candidates(local_sdp);
     let theirs = sdp_candidates(remote_sdp);
-    let fmt = |c: &[(String, String)]| {
-        c.iter().map(|(ip, t)| format!("{ip}({t})")).collect::<Vec<_>>().join(", ")
-    };
-    let mut out = vec![
-        "--- why it probably failed ---".to_string(),
-        format!("  you offered  : {}", fmt(&mine)),
-        format!("  they offered : {}", fmt(&theirs)),
-    ];
     let public = |c: &[(String, String)]| c.iter().any(|(i, t)| routable(i, t) && t != "host");
     let (my_pub, their_pub) = (public(&mine), public(&theirs));
-    if !stun || !their_pub {
-        out.push("  * Without STUN neither side learns its public address, so this only works on the same LAN / same VPN / global IPv6.".into());
-        out.push("    Over the internet: restart BOTH sides with   --stun   (e.g.  soundlane host --stun  /  soundlane join --stun)".into());
-    }
     let nets = |c: &[(String, String)]| {
         c.iter().filter_map(|(ip, _)| private_v4_net24(ip)).collect::<std::collections::HashSet<_>>()
     };
-    if nets(&mine).intersection(&nets(&theirs)).next().is_some() {
-        out.push("  * You both have 192.168.x.x-style addresses in the same range. If you are really on the same network, the usual culprit is Windows Firewall: allow soundlane on Private AND Public networks (Windows Security > Firewall > Allow an app).".into());
-        out.push("    If you are on DIFFERENT networks that merely use the same range (very common, e.g. 192.168.1.x), it can't work without --stun.".into());
+    let same_lan = nets(&mine).intersection(&nets(&theirs)).next().is_some();
+
+    if !stun || !their_pub {
+        if same_lan {
+            return "Could not connect on the local network — allow SoundLane through Windows Firewall (Private & Public) on both PCs.".into();
+        }
+        return "Could not connect — STUN is disabled on one side, so only same-LAN or VPN connections work.".into();
     }
-    out.push("  * Do the paste quickly: after the guest creates the answer, the host should paste it within ~30 s.".into());
-    if stun && !(my_pub && their_pub) {
-        out.push("  * With --stun one side still shows no public (srflx) address: STUN may be blocked, or one network is CGNAT / symmetric NAT, which direct P2P cannot punch through.".into());
+    if !(my_pub && their_pub) {
+        return "Could not discover a public address via STUN — check Windows Firewall or try a shared VPN (Tailscale / Radmin VPN).".into();
     }
-    if stun && my_pub && their_pub {
-        out.push("  * Both have public addresses but still failed: likely CGNAT / symmetric NAT (common on Egyptian ISPs). Restart BOTH sides with   --stun --turn \"url,user,pass\"   (relay), or put both PCs on one VPN (Tailscale / Radmin VPN) and run without --stun.".into());
-    }
-    out.join("\n")
+    "Could not connect peer-to-peer — allow SoundLane through Windows Firewall (Private & Public) on both PCs, or check for strict NAT / CGNAT.".into()
 }
 
 #[cfg(test)]
@@ -444,5 +448,24 @@ a=candidate:4 1 tcp 1 192.168.1.20 9 typ host\r\n";
         let sdp = format!("{SDP}a=candidate:5 1 udp 1 2a02:aa:bb::1 4000 typ host\r\n");
         let code = pack_code(&sdp, 'O').unwrap();
         assert!(unpack_code(&code, 'O').unwrap().contains("2a02:aa:bb::1 4000"));
+    }
+
+    #[test]
+    fn split_candidates_strips_for_deferred_ice() {
+        let code = pack_code(SDP, 'O').unwrap();
+        let unpacked = unpack_code(&code, 'O').unwrap();
+        let (stripped, cands) = split_sdp_candidates(&unpacked);
+        assert!(!stripped.contains("a=candidate:"));
+        assert!(!stripped.contains("a=end-of-candidates"));
+        assert!(stripped.contains("a=ice-ufrag:AbC1"));
+        assert_eq!(cands.len(), 2);
+        assert!(cands.iter().any(|c| c.contains("84.1.2.3 50002 typ srflx")));
+    }
+
+    #[test]
+    fn diagnose_is_single_line_and_actionable() {
+        let msg = diagnose(SDP, SDP, true);
+        assert!(!msg.contains('\n'));
+        assert!(msg.contains("Firewall"));
     }
 }

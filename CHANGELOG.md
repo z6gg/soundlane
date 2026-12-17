@@ -11,6 +11,19 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ---
 
+## [v0.1.5] — 2026-12-17
+
+### Fixed
+- **Core — Faster & More Reliable WebRTC NAT Punch-Through (`core/src/guest.rs`, `core/src/code.rs`, `core/src/rtc.rs`):**
+  - Deferred applying remote ICE candidates on guest join until after the guest's answer is gathered and published (`split_sdp_candidates` + `prepare_pc_deferred` / `apply_remote_candidates`), preventing premature ICE pair exhaustion so host and guest punch through their NATs in the same window.
+  - Added `has_ipv6_route()` in `core/src/rtc.rs` to skip `Udp6` on IPv4-only networks, eliminating `webrtc-ice`'s 5-second IPv6 STUN gather timeout.
+
+### Changed
+- **Core & GUI — Single-Line Connection Diagnostics (`core/src/code.rs`, `gui/src/state.rs`):**
+  - Replaced multi-line CLI connection failure dumps with concise, actionable single-line UI diagnostics and normalized toast messages to single-line whitespace.
+
+---
+
 ## [v0.1.4] — 2026-12-17
 
 ### Added

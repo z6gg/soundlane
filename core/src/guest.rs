@@ -5,7 +5,7 @@
 use crate::api::*;
 use crate::audio::{start_output, OpusDec, StreamHandle};
 use crate::capture::resolve_source;
-use crate::code::{diagnose, pack_code, unpack_code};
+use crate::code::{diagnose, pack_code, split_sdp_candidates, unpack_code};
 use crate::host::Host;
 use crate::protocol::*;
 use crate::rtc::*;
@@ -22,6 +22,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
@@ -109,6 +110,18 @@ impl Guest {
     }
 
     async fn prepare_pc_impl(self: &Arc<Self>, offer_code: &str) -> Result<String> {
+        let (answer_code, pc, remote_cands) = self.prepare_pc_deferred(offer_code).await?;
+        Self::apply_remote_candidates(&pc, remote_cands).await;
+        Ok(answer_code)
+    }
+
+    /// Build the PeerConnection and gather local ICE candidates WITHOUT adding the
+    /// host's remote candidates yet, so ICE connectivity checks don't burn their
+    /// 7-attempt budget before the answer reaches the host.
+    async fn prepare_pc_deferred(
+        self: &Arc<Self>,
+        offer_code: &str,
+    ) -> Result<(String, Arc<RTCPeerConnection>, Vec<String>)> {
         let pc = make_pc(&self.opts.net).await?;
         *self.pc.lock() = Some(pc.clone());
 
@@ -169,11 +182,34 @@ impl Guest {
 
         let sdp = unpack_code(offer_code, 'O')?;
         *self.offer_sdp.lock() = Some(sdp.clone());
-        pc.set_remote_description(RTCSessionDescription::offer(sdp)?).await?;
+        let (offer_no_cands, remote_cands) = split_sdp_candidates(&sdp);
+        pc.set_remote_description(RTCSessionDescription::offer(offer_no_cands)?).await?;
         let answer = pc.create_answer(None).await?;
         let my = gathered_local_sdp(&pc, answer).await?;
         *self.my_sdp.lock() = Some(my.clone());
-        pack_code(&my, 'A')
+        let answer_code = pack_code(&my, 'A')?;
+        Ok((answer_code, pc, remote_cands))
+    }
+
+    async fn apply_remote_candidates(pc: &RTCPeerConnection, cands: Vec<String>) {
+        for cand in cands {
+            let _ = pc
+                .add_ice_candidate(RTCIceCandidateInit {
+                    candidate: format!("candidate:{cand}"),
+                    sdp_mid: Some("0".into()),
+                    sdp_mline_index: Some(0),
+                    ..Default::default()
+                })
+                .await;
+        }
+        let _ = pc
+            .add_ice_candidate(RTCIceCandidateInit {
+                candidate: String::new(),
+                sdp_mid: Some("0".into()),
+                sdp_mline_index: Some(0),
+                ..Default::default()
+            })
+            .await;
     }
 
     /// Join a room using a short room code (`XXX-XXX`) via the signalling broker.
@@ -247,12 +283,12 @@ impl Guest {
             bail!("room {room_code} not found or host is not accepting joins");
         };
 
-        let answer_code = tokio::select! {
+        let (answer_code, pc, remote_cands) = tokio::select! {
             _ = self.cancel.cancelled() => {
                 sub.cancel();
                 bail!("cancelled");
             }
-            res = self.prepare_pc(&offer_code) => res?,
+            res = self.prepare_pc_deferred(&offer_code) => res?,
         };
 
         let answer_env =
@@ -265,6 +301,9 @@ impl Guest {
             res = broker.publish(&topic, &answer_env) => res?,
         }
         sub.cancel();
+        // Start ICE probing right after the answer is sent so host and guest punch
+        // through their NATs in the same window.
+        Self::apply_remote_candidates(&pc, remote_cands).await;
         Ok(())
     }
 

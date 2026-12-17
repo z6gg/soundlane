@@ -69,8 +69,9 @@ impl Toast {
     const DEFAULT_TICKS: u32 = 260;
 
     pub fn new(text: impl Into<String>, kind: ToastKind) -> Self {
+        let single_line = text.into().split_whitespace().collect::<Vec<_>>().join(" ");
         Self {
-            text: text.into(),
+            text: single_line,
             kind,
             ticks_remaining: Self::DEFAULT_TICKS,
         }
