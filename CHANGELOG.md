@@ -40,7 +40,7 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 ### Changed
 - **Repo Docs, Lints & Build Profile:**
   - Renamed `CLAUDE.md` to `AGENTS.md` and added multi-chat ownership guidelines.
-  - Configured `[profile.dev]` (`debug = "line-tables-only"`) and `[profile.dev.package."*"]` (`debug = false`) in `Cargo.toml` to keep `target/` disk usage and Windows link times small.
+  - Configured `[profile.dev]` (`debug = "line-tables-only"`), `[profile.dev.package."*"]` (`debug = false`), and `[profile.release]` (`strip = true`) in `Cargo.toml` to keep `target/` disk usage, Windows link times, and release binaries small.
   - Fixed 15 clippy warnings in `soundlane-core` (including 3 `await_holding_lock` hazards in `host.rs` and `guest.rs`) and upgraded Windows CI to enforce `cargo clippy --workspace --all-targets --no-deps -- -D warnings`.
 
 ### Removed
