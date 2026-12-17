@@ -45,7 +45,6 @@ pub async fn make_pc(net: &NetOptions) -> Result<Arc<RTCPeerConnection>> {
             urls: parts[0].split('|').map(|u| u.trim().to_string()).collect(),
             username: parts[1].to_string(),
             credential: parts[2].to_string(),
-            ..Default::default()
         });
     }
     let cfg = RTCConfiguration { ice_servers: servers, ..Default::default() };
@@ -64,10 +63,6 @@ pub async fn gathered_local_sdp(
         Some(d) => Ok(d.sdp),
         None => bail!("no local description"),
     }
-}
-
-pub fn is_open(dc: &Option<Arc<RTCDataChannel>>) -> bool {
-    dc.as_ref().map_or(false, |c| c.ready_state() == RTCDataChannelState::Open)
 }
 
 /// Fire-and-forget text send; ignores errors like the Python `try/except: pass`.

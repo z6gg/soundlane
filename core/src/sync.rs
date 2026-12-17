@@ -225,14 +225,13 @@ impl SyncPlayer {
         }
         g.err = err;
         let e = if err.abs() < 0.001 * RATE as f64 { 0.0 } else { err };
-        let missing;
-        if e == 0.0 {
+        let missing = if e == 0.0 {
             pos = pos.round();
             let i0 = pos as i64;
             let (buf, m) = Self::gather(&g.packets, i0, i0 + frames as i64);
             out.copy_from_slice(&buf);
             pos += frames as f64;
-            missing = m;
+            m
         } else {
             let rate = 1.0 + (e / RATE as f64 * 0.5).clamp(-0.008, 0.008);
             let p0 = pos;
@@ -250,8 +249,8 @@ impl SyncPlayer {
                 }
             }
             pos += rate * frames as f64;
-            missing = m;
-        }
+            m
+        };
         g.pos = Some(pos);
         if missing {
             g.gaps += 1;

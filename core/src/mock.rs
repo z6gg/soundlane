@@ -1,7 +1,7 @@
 //! A fake core with the exact same API ([`CoreHandle`], [`Command`], [`Event`]).
 //!
 //! It never touches the network or the sound card; it answers commands with
-//! plausible dummy events. Frontend authors (tui / gui) build and demo against
+//! plausible dummy events. Frontend authors (gui / cli) build and demo against
 //! `soundlane_core::mock::spawn()` first, then swap in `soundlane_core::spawn()`.
 
 use crate::api::*;
@@ -28,18 +28,22 @@ struct MockPeer {
 
 fn run(rx: mpsc::Receiver<Command>, ev: Emitter) {
     let mut role: Option<Role> = None;
-    let mut name = String::from("me");
     let mut peers: Vec<MockPeer> = Vec::new();
     let mut invites = 0u32;
+    let mut room_code: Option<String> = None;
+    let mut code_gen = 0usize;
     let mut last_tick = Instant::now();
+    let mut last_level = Instant::now();
+    let start = Instant::now();
     let mut ticks = 0u32;
+    let mut track_idx = 0usize;
     const FRIENDS: [&str; 3] = ["alice", "bob", "carol"];
+    const MOCK_CODES: [&str; 3] = ["K7M-4QP", "R9X-2NB", "W4H-8TV"];
     loop {
-        match rx.recv_timeout(Duration::from_millis(250)) {
+        match rx.recv_timeout(Duration::from_millis(45)) {
             Ok(cmd) => match cmd {
                 Command::Quit => break,
                 Command::Host(o) => {
-                    name = o.name.clone();
                     role = Some(Role::Host);
                     let app = match &o.source {
                         Source::App(a) => a.clone(),
@@ -47,14 +51,34 @@ fn run(rx: mpsc::Receiver<Command>, ev: Emitter) {
                     };
                     ev.emit(Event::RoleChanged(Role::Host));
                     ev.emit(Event::Hosting { app, delay_ms: 400, monitored: true, note: None });
+                    ev.emit(Event::NowPlaying(Some(fake_track(track_idx))));
+                    if o.net.signal.is_some() {
+                        let code = MOCK_CODES[code_gen % MOCK_CODES.len()].to_string();
+                        room_code = Some(code.clone());
+                        ev.emit(Event::RoomCode { code, locked: false });
+                    }
                 }
-                Command::Join { options, .. } => {
-                    name = options.name.clone();
+                Command::SetRoomLocked(locked) => {
+                    if let Some(code) = &room_code {
+                        ev.emit(Event::RoomCode { code: code.clone(), locked });
+                    } else {
+                        ev.error("signalling is not enabled for this room".into());
+                    }
+                }
+                Command::RegenerateRoomCode => {
+                    code_gen += 1;
+                    let code = MOCK_CODES[code_gen % MOCK_CODES.len()].to_string();
+                    room_code = Some(code.clone());
+                    ev.emit(Event::RoomCode { code, locked: false });
+                }
+                Command::Join { invite, options: _ } => {
                     role = Some(Role::Guest);
-                    ev.emit(Event::AnswerReady { code: "A-MOCKANSWERCODE".into() });
+                    if crate::signal::is_manual_invite(&invite) {
+                        ev.emit(Event::AnswerReady { code: "A-MOCKANSWERCODE".into() });
+                    }
                     ev.emit(Event::Connected { app: "spotify.exe".into() });
                     ev.emit(Event::RoleChanged(Role::Guest));
-                    ev.emit(Event::ChatMessage { from: "host".into(), text: "welcome (mock)".into(), own: false });
+                    ev.emit(Event::NowPlaying(Some(fake_track(track_idx))));
                 }
                 Command::NewInvite => {
                     invites += 1;
@@ -65,12 +89,6 @@ fn run(rx: mpsc::Receiver<Command>, ev: Emitter) {
                     let n = FRIENDS[(id as usize - 1) % FRIENDS.len()];
                     peers.push(MockPeer { id, name: n, stream: false, media: false });
                     ev.emit(Event::PeerJoined { id, name: n.into() });
-                }
-                Command::SendChat(t) => {
-                    ev.emit(Event::ChatMessage { from: name.clone(), text: t.clone(), own: true });
-                    if let Some(p) = peers.first() {
-                        ev.emit(Event::ChatMessage { from: p.name.into(), text: format!("echo: {t}"), own: false });
-                    }
                 }
                 Command::ListPeers => ev.emit(Event::Peers(
                     peers
@@ -105,12 +123,30 @@ fn run(rx: mpsc::Receiver<Command>, ev: Emitter) {
                 Command::Status => ev.emit(Event::Latency(fake_latency(ticks))),
                 Command::ListApps => ev.emit(Event::Apps(vec!["spotify.exe".into(), "firefox".into()])),
                 Command::PlayPause => ev.emit(Event::MediaResult { ok: true, message: "toggled (mock)".into() }),
-                Command::NextTrack => ev.emit(Event::MediaResult { ok: true, message: "next track (mock)".into() }),
-                Command::PrevTrack => ev.emit(Event::MediaResult { ok: true, message: "previous track (mock)".into() }),
+                Command::NextTrack => {
+                    track_idx = track_idx.wrapping_add(1);
+                    ev.emit(Event::NowPlaying(Some(fake_track(track_idx))));
+                    ev.emit(Event::MediaResult { ok: true, message: "next track (mock)".into() });
+                }
+                Command::PrevTrack => {
+                    track_idx = track_idx.wrapping_add(2);
+                    ev.emit(Event::NowPlaying(Some(fake_track(track_idx))));
+                    ev.emit(Event::MediaResult { ok: true, message: "previous track (mock)".into() });
+                }
                 _ => {}
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if role.is_some() && last_level.elapsed() >= Duration::from_millis(45) {
+            last_level = Instant::now();
+            let t = start.elapsed().as_secs_f32();
+            // Organic mock music pulse (kick + melody contour)
+            let beat = ((t * 2.1).sin().max(0.0)).powf(1.8);
+            let melody = 0.5 + 0.5 * (t * 5.7).sin();
+            let shimmer = 0.5 + 0.5 * (t * 11.3).cos();
+            let level = (0.14 + 0.52 * beat + 0.22 * melody + 0.12 * shimmer).clamp(0.0, 1.0);
+            ev.emit(Event::AudioLevel(level));
         }
         if last_tick.elapsed() >= Duration::from_secs(1) {
             last_tick = Instant::now();
@@ -136,4 +172,24 @@ fn fake_latency(t: u32) -> LatencyInfo {
         gaps: 0,
         frames: t as u64 * 50,
     }
+}
+
+fn fake_track(idx: usize) -> TrackInfo {
+    const TRACKS: [(&str, &str, [u8; 3], [u8; 3]); 3] = [
+        ("Midnight City", "M83", [28, 16, 68], [204, 255, 0]),
+        ("Blinding Lights", "The Weeknd", [92, 12, 36], [255, 168, 40]),
+        ("Instant Crush", "Daft Punk", [18, 42, 66], [80, 210, 255]),
+    ];
+    let (title, artist, c0, c1) = TRACKS[idx % TRACKS.len()];
+    let img = image::RgbImage::from_fn(96, 96, |x, y| {
+        let t = ((x + y) as f32 / 192.0).clamp(0.0, 1.0);
+        let r = (c0[0] as f32 * (1.0 - t) + c1[0] as f32 * t) as u8;
+        let g = (c0[1] as f32 * (1.0 - t) + c1[1] as f32 * t) as u8;
+        let b = (c0[2] as f32 * (1.0 - t) + c1[2] as f32 * t) as u8;
+        image::Rgb([r, g, b])
+    });
+    let mut jpeg = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80);
+    let art = enc.encode_image(&img).ok().map(|_| jpeg);
+    TrackInfo { title: title.into(), artist: artist.into(), art }
 }

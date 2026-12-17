@@ -1,5 +1,5 @@
 //! HOST role: captures one app, Opus-encodes it, timestamps it on the host
-//! clock and broadcasts it to every guest. Also relays chat / permissions /
+//! clock and broadcasts it to every guest. Also relays permissions /
 //! guest streams and drives the handoff.
 
 use crate::api::*;
@@ -7,19 +7,21 @@ use crate::audio::{start_output, OpusDec, OpusEnc, StreamHandle};
 use crate::capture::{Capture, FRAME_SAMPLES};
 use crate::code::{diagnose, pack_code, unpack_code};
 use crate::guest::Guest;
-use crate::media::{media_control, MediaAction};
+use crate::media::{current_track, media_control, MediaAction};
 use crate::protocol::*;
 use crate::rtc::*;
+use crate::signal::{self, NtfyBroker, SignalBroker, SignalMsg};
 use crate::sync::{now, SyncPlayer, FRAME_DUR, PLAYOUT_DELAY};
 use crate::{Emitter, Internal};
 use anyhow::Result;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
@@ -59,6 +61,23 @@ struct PendingInvite {
     local_sdp: String,
 }
 
+struct PendingBrokerPeer {
+    peer: Arc<Peer>,
+    offer_code: String,
+    local_sdp: String,
+    created_at: Instant,
+}
+
+#[derive(Default)]
+struct RoomSignalState {
+    code: Option<String>,
+    locked: bool,
+    cancel: Option<CancellationToken>,
+}
+
+const MAX_PENDING_BROKER_PEERS: usize = 8;
+const BROKER_PEER_TTL: Duration = Duration::from_secs(45);
+
 pub struct Host {
     pub opts: HostOptions,
     cap: Arc<dyn Capture>,
@@ -76,6 +95,10 @@ pub struct Host {
     ho: Mutex<Option<Arc<HandoffState>>>,
     pub pending: Mutex<Vec<Arc<Peer>>>,
     invite: Mutex<Option<PendingInvite>>,
+    signal: Mutex<RoomSignalState>,
+    broker_peers: Mutex<HashMap<String, PendingBrokerPeer>>,
+    knocks_in_flight: Mutex<HashSet<String>>,
+    track: Mutex<Option<TrackInfo>>,
 }
 
 impl Host {
@@ -102,6 +125,10 @@ impl Host {
             ho: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
             invite: Mutex::new(None),
+            signal: Mutex::new(RoomSignalState::default()),
+            broker_peers: Mutex::new(HashMap::new()),
+            knocks_in_flight: Mutex::new(HashSet::new()),
+            track: Mutex::new(None),
         })
     }
 
@@ -146,6 +173,23 @@ impl Host {
                     }
                     let idx = next_idx as u32;
                     next_idx += 1;
+                    if idx.is_multiple_of(2) {
+                        let mut sum_sq = 0.0_f64;
+                        let mut peak = 0.0_f32;
+                        let mut count = 0_usize;
+                        for &s in raw.iter().step_by(4) {
+                            let v = (s as f32 / 32768.0).abs();
+                            if v > peak {
+                                peak = v;
+                            }
+                            sum_sq += (v as f64) * (v as f64);
+                            count += 1;
+                        }
+                        let rms = (sum_sq / count.max(1) as f64).sqrt() as f32;
+                        // Blend RMS body + transient peak without flat-clipping loud music
+                        let level = (rms * 1.85 + peak * 0.35).clamp(0.0, 1.0);
+                        me.ev.emit(Event::AudioLevel(level));
+                    }
                     if me.player_on.load(Ordering::Relaxed) {
                         let pcm: Vec<f32> = raw.iter().map(|s| *s as f32 / 32768.0).collect();
                         me.player.add(idx, &pcm);
@@ -176,16 +220,6 @@ impl Host {
         let peers: Vec<Arc<Peer>> = self.peers.lock().values().cloned().collect();
         for p in peers {
             send_text(&p.ctl, text.clone()).await;
-        }
-    }
-
-    async fn chat_out(&self, sender: &str, text: &str, skip: Option<u32>) {
-        let msg = chat_from(sender, text);
-        let peers: Vec<Arc<Peer>> = self.peers.lock().values().cloned().collect();
-        for p in peers {
-            if Some(p.id) != skip {
-                send_text(&p.ctl, msg.clone()).await;
-            }
         }
     }
 
@@ -301,14 +335,10 @@ impl Host {
                 let name = clean_name(o.get("name").and_then(|v| v.as_str()).unwrap_or(&peer.name()));
                 *peer.name.lock() = name.clone();
                 self.ev.emit(Event::PeerJoined { id: peer.id, name });
-            }
-            "chat" => {
-                let t = clean_chat(o.get("text").and_then(|v| v.as_str()).unwrap_or(""));
-                if t.is_empty() {
-                    return;
+                let cur_track = self.track.lock().clone();
+                if let Some(tr) = cur_track {
+                    send_text(&peer.ctl, track_msg(Some(&tr))).await;
                 }
-                self.ev.emit(Event::ChatMessage { from: peer.name(), text: t.clone(), own: false });
-                self.chat_out(&peer.name(), &t, Some(peer.id)).await;
             }
             "promote_reply" => {
                 if let Some(ho) = self.ho.lock().clone() {
@@ -427,17 +457,78 @@ impl Host {
             self.ensure_player();
         }
         self.spawn_capture(tokio::runtime::Handle::current());
+        self.spawn_track_poller();
         self.ev.emit(Event::Hosting {
             app: self.cap.label(),
             delay_ms: (self.delay * 1000.0) as u32,
             monitored: monitor,
             note,
         });
+        if self.opts.net.signal.is_some() {
+            let me = self.clone();
+            tokio::spawn(async move {
+                me.open_room_code(None).await;
+            });
+        }
         Ok(())
+    }
+
+    /// Periodically poll OS media metadata (Windows SMTC / Linux playerctl) for the hosted app,
+    /// emit `Event::NowPlaying` locally, and relay changes to all connected guests.
+    fn spawn_track_poller(self: &Arc<Self>) {
+        if self.cap.label() == "sine" {
+            return;
+        }
+        let me = self.clone();
+        let lbl = self.cap.label();
+        let hint = (!lbl.is_empty()).then_some(lbl);
+        tokio::spawn(async move {
+            let mut last_key: Option<(String, String)> = None;
+            let mut last_had_art = false;
+            let mut art_retries = 0u8;
+            while !me.stopping.load(Ordering::Relaxed) {
+                let h = hint.clone();
+                let peek = tokio::task::spawn_blocking(move || current_track(h.as_deref(), false))
+                    .await
+                    .ok()
+                    .flatten();
+                let next_key = peek.as_ref().map(|t| (t.title.clone(), t.artist.clone()));
+                let key_changed = next_key != last_key;
+                let retry_art =
+                    !key_changed && next_key.is_some() && !last_had_art && art_retries < 2;
+
+                if key_changed || retry_art {
+                    let next = if next_key.is_some() {
+                        let h2 = hint.clone();
+                        tokio::task::spawn_blocking(move || current_track(h2.as_deref(), true))
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    if key_changed {
+                        art_retries = 0;
+                    } else {
+                        art_retries = art_retries.saturating_add(1);
+                    }
+                    let has_art = next.as_ref().and_then(|t| t.art.as_ref()).is_some();
+                    if key_changed || has_art != last_had_art {
+                        last_key = next.as_ref().map(|t| (t.title.clone(), t.artist.clone()));
+                        last_had_art = has_art;
+                        *me.track.lock() = next.clone();
+                        me.ev.emit(Event::NowPlaying(next.clone()));
+                        me.ctl_all(track_msg(next.as_ref())).await;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+        });
     }
 
     pub async fn shutdown(&self, send_bye: bool) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.stop_signal_listener().await;
         if send_bye {
             self.ctl_all(simple("bye")).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -453,6 +544,10 @@ impl Host {
         for p in pend {
             let _ = p.pc.close().await;
         }
+        let inv = self.invite.lock().take();
+        if let Some(inv) = inv {
+            let _ = inv.peer.pc.close().await;
+        }
         if let Some(mut h) = self.out.lock().take() {
             h.stop();
         }
@@ -462,10 +557,13 @@ impl Host {
     // ---- commands ------------------------------------------------------------------------
     pub async fn handle(self: &Arc<Self>, cmd: Command) {
         match cmd {
+            Command::SetRoomLocked(locked) => self.set_room_locked(locked).await,
+            Command::RegenerateRoomCode => self.regenerate_room_code().await,
             Command::NewInvite => self.new_invite().await,
             Command::SubmitAnswer(code) => self.submit_answer(code).await,
             Command::CancelInvite => {
-                if let Some(p) = self.invite.lock().take() {
+                let pending = self.invite.lock().take();
+                if let Some(p) = pending {
                     let _ = p.peer.pc.close().await;
                 }
             }
@@ -501,14 +599,6 @@ impl Host {
             Command::PlayPause => self.handle_local_media(MediaAction::PlayPause).await,
             Command::NextTrack => self.handle_local_media(MediaAction::Next).await,
             Command::PrevTrack => self.handle_local_media(MediaAction::Prev).await,
-            Command::SendChat(text) => {
-                let t = clean_chat(&text);
-                if t.is_empty() {
-                    return;
-                }
-                self.chat_out(&self.opts.name, &t, None).await;
-                self.ev.emit(Event::ChatMessage { from: self.opts.name.clone(), text: t, own: true });
-            }
             Command::Handoff(id) => {
                 let me = self.clone();
                 tokio::spawn(async move { me.handoff(id).await });
@@ -569,8 +659,272 @@ impl Host {
         }
     }
 
+    // ---- broker room-code signalling ---------------------------------------------------
+    async fn stop_signal_listener(&self) {
+        let cancel = {
+            let mut st = self.signal.lock();
+            st.cancel.take()
+        };
+        if let Some(c) = cancel {
+            c.cancel();
+        }
+        self.knocks_in_flight.lock().clear();
+        let stale: Vec<PendingBrokerPeer> = self.broker_peers.lock().drain().map(|(_, v)| v).collect();
+        for entry in stale {
+            let _ = entry.peer.pc.close().await;
+        }
+    }
+
+    async fn prune_expired_broker_peers(&self) {
+        let now = Instant::now();
+        let expired: Vec<PendingBrokerPeer> = {
+            let mut map = self.broker_peers.lock();
+            let keys: Vec<String> = map
+                .iter()
+                .filter(|(_, v)| now.duration_since(v.created_at) > BROKER_PEER_TTL)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        for entry in expired {
+            let _ = entry.peer.pc.close().await;
+        }
+    }
+
+    async fn set_room_locked(self: &Arc<Self>, locked: bool) {
+        if self.opts.net.signal.is_none() {
+            self.ev.error("signalling is not enabled for this room".into());
+            return;
+        }
+        if locked {
+            let code = {
+                let mut st = self.signal.lock();
+                st.locked = true;
+                st.code.clone()
+            };
+            self.stop_signal_listener().await;
+            if let Some(code) = code {
+                self.ev.emit(Event::RoomCode { code, locked: true });
+            } else {
+                self.ev.error("no active room code yet".into());
+            }
+        } else {
+            let (code, already_open) = {
+                let st = self.signal.lock();
+                (st.code.clone(), !st.locked && st.cancel.is_some())
+            };
+            if already_open {
+                if let Some(code) = code {
+                    self.ev.emit(Event::RoomCode { code, locked: false });
+                }
+                return;
+            }
+            self.open_room_code(code).await;
+        }
+    }
+
+    async fn regenerate_room_code(self: &Arc<Self>) {
+        if self.opts.net.signal.is_none() {
+            self.ev.error("signalling is not enabled for this room".into());
+            return;
+        }
+        self.open_room_code(None).await;
+    }
+
+    async fn open_room_code(self: &Arc<Self>, reuse_code: Option<String>) {
+        let Some(url) = self.opts.net.signal.clone() else {
+            return;
+        };
+        self.stop_signal_listener().await;
+        if self.stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        let code = reuse_code.unwrap_or_else(signal::generate_room_code);
+        let topic = match signal::topic_for_code(&code) {
+            Ok(t) => t,
+            Err(e) => {
+                self.ev.error(format!("could not open room code: {e}"));
+                return;
+            }
+        };
+        let broker = match NtfyBroker::new(url) {
+            Ok(b) => b,
+            Err(e) => {
+                self.ev.error(format!("could not open room code: {e}"));
+                return;
+            }
+        };
+        let mut sub = match broker.subscribe(&topic).await {
+            Ok(s) => s,
+            Err(e) => {
+                self.ev.error(format!(
+                    "could not open room code ({e}) — you can still use manual invites"
+                ));
+                return;
+            }
+        };
+        if self.stopping.load(Ordering::Relaxed) {
+            sub.cancel();
+            return;
+        }
+
+        let task_cancel = CancellationToken::new();
+        {
+            let mut st = self.signal.lock();
+            st.code = Some(code.clone());
+            st.locked = false;
+            st.cancel = Some(task_cancel.clone());
+        }
+        self.ev.emit(Event::RoomCode { code: code.clone(), locked: false });
+
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let raw = tokio::select! {
+                    _ = task_cancel.cancelled() => break,
+                    msg = sub.rx.recv() => match msg {
+                        Some(m) => m,
+                        None => break,
+                    }
+                };
+                let Some(sig) = signal::open(&code, &raw) else {
+                    continue;
+                };
+                match sig {
+                    SignalMsg::Knock { g } => {
+                        let (me, broker, code, topic) =
+                            (me.clone(), broker.clone(), code.clone(), topic.clone());
+                        tokio::spawn(async move {
+                            me.on_broker_knock(broker, &code, &topic, g).await;
+                        });
+                    }
+                    SignalMsg::Answer { g, code: answer_code } => {
+                        let entry = me.broker_peers.lock().remove(&g);
+                        if let Some(entry) = entry {
+                            let me = me.clone();
+                            tokio::spawn(async move {
+                                me.on_broker_answer(entry, answer_code).await;
+                            });
+                        }
+                    }
+                    SignalMsg::Offer { .. } | SignalMsg::Reject { .. } => {}
+                }
+            }
+            sub.cancel();
+        });
+    }
+
+    async fn on_broker_knock(
+        self: &Arc<Self>,
+        broker: Arc<NtfyBroker>,
+        room_code: &str,
+        topic: &str,
+        g: String,
+    ) {
+        self.prune_expired_broker_peers().await;
+        if self.stopping.load(Ordering::Relaxed) || self.signal.lock().locked {
+            if let Ok(env) = signal::seal(
+                room_code,
+                &SignalMsg::Reject { g, reason: "room is locked".into() },
+            ) {
+                let _ = broker.publish(topic, &env).await;
+            }
+            return;
+        }
+
+        // Deduplicate retries from the same guest nonce.
+        let existing_offer = self.broker_peers.lock().get(&g).map(|p| p.offer_code.clone());
+        if let Some(existing_offer) = existing_offer {
+            if let Ok(env) =
+                signal::seal(room_code, &SignalMsg::Offer { g, code: existing_offer })
+            {
+                let _ = broker.publish(topic, &env).await;
+            }
+            return;
+        }
+
+        // Avoid spinning up duplicate PeerConnections if a retry arrives while gathering.
+        {
+            let mut in_flight = self.knocks_in_flight.lock();
+            if !in_flight.insert(g.clone()) {
+                return;
+            }
+        }
+
+        let too_busy = self.broker_peers.lock().len() >= MAX_PENDING_BROKER_PEERS;
+        if too_busy {
+            self.knocks_in_flight.lock().remove(&g);
+            if let Ok(env) = signal::seal(
+                room_code,
+                &SignalMsg::Reject { g, reason: "room is busy, try again".into() },
+            ) {
+                let _ = broker.publish(topic, &env).await;
+            }
+            return;
+        }
+
+        let created = self.new_peer().await;
+        self.knocks_in_flight.lock().remove(&g);
+
+        let (peer, offer_code, local_sdp) = match created {
+            Ok(v) => v,
+            Err(e) => {
+                self.ev.error(format!("could not create offer for guest: {e}"));
+                return;
+            }
+        };
+
+        // Re-check lock/shutdown after async ICE gathering.
+        if self.stopping.load(Ordering::Relaxed) || self.signal.lock().locked {
+            let _ = peer.pc.close().await;
+            return;
+        }
+
+        self.broker_peers.lock().insert(
+            g.clone(),
+            PendingBrokerPeer {
+                peer,
+                offer_code: offer_code.clone(),
+                local_sdp,
+                created_at: Instant::now(),
+            },
+        );
+        if let Ok(env) = signal::seal(room_code, &SignalMsg::Offer { g, code: offer_code }) {
+            let _ = broker.publish(topic, &env).await;
+        }
+    }
+
+    async fn on_broker_answer(self: &Arc<Self>, entry: PendingBrokerPeer, answer_code: String) {
+        let remote = match self.finish_peer(&entry.peer, &answer_code).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.ev.error(format!("bad answer from guest: {e}"));
+                let _ = entry.peer.pc.close().await;
+                return;
+            }
+        };
+        let mut rx = entry.peer.ready.subscribe();
+        let ok = tokio::time::timeout(Duration::from_secs(45), async {
+            while !*rx.borrow_and_update() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_ok();
+        if !ok {
+            self.peers.lock().remove(&entry.peer.id);
+            let _ = entry.peer.pc.close().await;
+            self.ev.emit(Event::ConnectFailed {
+                diagnosis: diagnose(&entry.local_sdp, &remote, self.opts.net.stun.is_some()),
+            });
+        }
+    }
+
     async fn new_invite(self: &Arc<Self>) {
-        if let Some(old) = self.invite.lock().take() {
+        let old = self.invite.lock().take();
+        if let Some(old) = old {
             let _ = old.peer.pc.close().await;
         }
         match self.new_peer().await {

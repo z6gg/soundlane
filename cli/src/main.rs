@@ -21,10 +21,18 @@ struct Cli {
 
 #[derive(clap::Args, Clone)]
 struct Common {
-    /// OPTIONAL: use a public STUN server (stateless, free, no relay) so peers behind home NATs
-    /// can find each other. Default: none (pure P2P: works on LAN, VPN, or IPv6)
+    /// Public STUN server URL for NAT traversal (enabled by default when signalling is active)
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_STUN, value_name = "URL")]
     stun: Option<String>,
+    /// Disable STUN and use pure P2P only (LAN / VPN / IPv6)
+    #[arg(long, conflicts_with = "stun")]
+    no_stun: bool,
+    /// Signalling broker URL for short room codes (default: https://ntfy.sh)
+    #[arg(long, value_name = "URL")]
+    signal: Option<String>,
+    /// Disable short room-code signalling and use manual O-/A- invite codes only
+    #[arg(long, conflicts_with = "signal")]
+    no_signal: bool,
     /// relay server for networks where direct P2P is impossible (CGNAT). Both sides must use
     /// it. Use | between several urls.
     #[arg(long, value_name = "URL,USER,PASS")]
@@ -32,6 +40,26 @@ struct Common {
     /// output device index
     #[arg(long)]
     output: Option<u32>,
+}
+
+impl Common {
+    fn to_net_options(&self) -> NetOptions {
+        let signal = if self.no_signal {
+            None
+        } else {
+            Some(self.signal.clone().unwrap_or_else(|| DEFAULT_SIGNAL.into()))
+        };
+        let stun = if self.no_stun {
+            None
+        } else if let Some(url) = &self.stun {
+            Some(url.clone())
+        } else if signal.is_some() {
+            Some(DEFAULT_STUN.into())
+        } else {
+            None
+        };
+        NetOptions { stun, turn: self.turn.clone(), signal, output: self.output }
+    }
 }
 
 #[derive(Subcommand)]
@@ -55,7 +83,7 @@ enum Mode {
         /// capture this input device instead of per-app capture
         #[arg(long)]
         input: Option<u32>,
-        /// chat display name
+        /// display name
         #[arg(long, default_value_t = default_name("host"))]
         name: String,
     },
@@ -86,9 +114,9 @@ fn prompt(s: &str) {
     let _ = std::io::stdout().flush();
 }
 
-const HOST_HELP: &str = "commands: /invite | /peers | /handoff <id> | /allow <id> <stream|media> | /deny <id> <stream|media> | /vol <0-100> | /kick <id> | /playpause | /prev | /next | /help | /quit  (or just type to chat)";
+const HOST_HELP: &str = "commands: /lock | /unlock | /newcode | /invite | /peers | /handoff <id> | /allow <id> <stream|media> | /deny <id> <stream|media> | /vol <0-100> | /kick <id> | /playpause | /prev | /next | /help | /quit";
 const GUEST_HELP: &str =
-    "commands: /status | /stream | /stream stop | /playpause | /prev | /next | /trim <ms> | /vol <0-100> | /quit  (or just type to chat)";
+    "commands: /status | /stream | /stream stop | /playpause | /prev | /next | /trim <ms> | /vol <0-100> | /help | /quit";
 
 enum In {
     Line(Option<String>),
@@ -101,7 +129,7 @@ enum Ask {
     HostSource,
     /// guest paste of the invite code
     InviteCode,
-    /// nothing is asked; lines are commands / chat
+    /// nothing is asked; lines are commands
     Command,
     /// host: paste the answer code
     Answer,
@@ -246,11 +274,7 @@ impl Ui {
             return true;
         }
         let s = line.trim_start();
-        if !s.starts_with('/') {
-            self.core.send(Command::SendChat(line.to_string()));
-            return true;
-        }
-        let s = &s[1..];
+        let s = s.strip_prefix('/').unwrap_or(s);
         let parts: Vec<&str> = s.split_whitespace().collect();
         if parts.is_empty() {
             return true;
@@ -262,10 +286,6 @@ impl Ui {
             ("quit" | "exit" | "q", _) => {
                 self.core.send(Command::Quit);
             }
-            ("chat", _) => match s.split_once(char::is_whitespace) {
-                Some((_, t)) if !t.trim().is_empty() => self.core.send(Command::SendChat(t.to_string())),
-                _ => say("usage: /chat <message>"),
-            },
             ("playpause", _) => self.core.send(Command::PlayPause),
             ("next", _) => self.core.send(Command::NextTrack),
             ("prev" | "previous", _) => self.core.send(Command::PrevTrack),
@@ -274,6 +294,9 @@ impl Ui {
                     self.core.send(Command::SetVolume(v.min(100) as u8));
                 }
             }
+            ("lock", true) => self.core.send(Command::SetRoomLocked(true)),
+            ("unlock", true) => self.core.send(Command::SetRoomLocked(false)),
+            ("newcode", true) => self.core.send(Command::RegenerateRoomCode),
             ("invite" | "i", true) => self.core.send(Command::NewInvite),
             ("peers", true) => self.core.send(Command::ListPeers),
             ("kick", true) => {
@@ -311,11 +334,7 @@ impl Ui {
                     self.ask_source(Ask::StreamSource);
                 }
             }
-            _ => say(if host {
-                "/invite | /peers | /handoff <id> | /allow <id> <stream|media> | /deny <id> <stream|media> | /vol <0-100> | /kick <id> | /playpause | /prev | /next | /quit  (or just type to chat)"
-            } else {
-                "/status | /stream | /stream stop | /playpause | /prev | /next | /trim <ms> | /vol <0-100> | /quit  (or just type to chat)"
-            }),
+            _ => say(if host { HOST_HELP } else { GUEST_HELP }),
         }
         true
     }
@@ -335,6 +354,16 @@ impl Ui {
                 self.role = Role::Host;
                 self.starting_host = false;
                 self.ask = Ask::Command;
+                self.prompt();
+            }
+            Event::RoomCode { code, locked } => {
+                if locked {
+                    say(format!(
+                        "\n=== ROOM CODE: {code} [LOCKED] (type /unlock to accept joins again) ==="
+                    ));
+                } else {
+                    say(format!("\n=== ROOM CODE: {code} (share this code with friends to join) ==="));
+                }
                 self.prompt();
             }
             Event::InviteReady { code, stun } => {
@@ -383,14 +412,6 @@ impl Ui {
                     say("  (nobody yet - type /invite)");
                 }
             }
-            Event::ChatMessage { from, text, own } => {
-                if own {
-                    say(format!("[chat] you: {text}"));
-                } else {
-                    say(format!("\n[chat] {from}: {text}"));
-                    self.prompt();
-                }
-            }
             Event::Latency(l) => {
                 if std::mem::take(&mut self.want_status) {
                     let f = |v: Option<f64>| v.map(|x| format!("{x:.1}")).unwrap_or_else(|| "?".into());
@@ -400,6 +421,7 @@ impl Ui {
                     ));
                 }
             }
+            Event::AudioLevel(_) | Event::NowPlaying(_) => {}
             Event::PermissionChanged { stream, media } => {
                 let yn = |b| if b { "yes" } else { "no" };
                 say(format!(
@@ -484,12 +506,12 @@ fn main() {
         }
         Mode::Host { common, bitrate, direct, mute_host, monitor, input, name } => {
             let mut o = HostOptions::new(Source::App(String::new()), name);
-            o.net = NetOptions { stun: common.stun.clone(), turn: common.turn, output: common.output };
+            o.net = common.to_net_options();
             o.bitrate_kbps = bitrate;
             o.direct = direct;
             o.mute_host = mute_host;
             o.monitor = monitor;
-            let stun = common.stun.is_some();
+            let stun = o.net.stun.is_some();
             let ui = Ui {
                 core: Arc::new(spawn()),
                 ask: Ask::HostSource,
@@ -506,9 +528,9 @@ fn main() {
         }
         Mode::Join { common, trim, name } => {
             let mut o = JoinOptions::new(name);
-            o.net = NetOptions { stun: common.stun.clone(), turn: common.turn, output: common.output };
+            o.net = common.to_net_options();
             o.trim_ms = trim;
-            let stun = common.stun.is_some();
+            let stun = o.net.stun.is_some();
             let ui = Ui {
                 core: Arc::new(spawn()),
                 ask: Ask::InviteCode,
@@ -570,7 +592,7 @@ fn main() {
             ui.ask_source(Ask::HostSource);
         }
     } else {
-        prompt("Paste the host's INVITE code: ");
+        prompt("Enter room code (e.g. K7M-4QP) or paste an O-... invite code: ");
     }
 
     while let Ok(msg) = rx.recv() {

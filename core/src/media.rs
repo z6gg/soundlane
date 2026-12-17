@@ -1,4 +1,7 @@
-//! Media playback controls for the host's media player.
+//! Media playback controls and Now Playing metadata for the host's media player.
+
+use crate::api::TrackInfo;
+use crate::protocol::MAX_TRACK_ART_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaAction {
@@ -71,4 +74,236 @@ pub fn media_control(action: MediaAction, hint: Option<&str>) -> (bool, String) 
 /// Returns `(ok, message)`. `hint` = player name to try first (Linux / playerctl).
 pub fn media_playpause(hint: Option<&str>) -> (bool, String) {
     media_control(MediaAction::PlayPause, hint)
+}
+
+/// Resize & center-crop arbitrary cover art bytes into a small crisp 96x96 JPEG thumbnail
+/// suitable for both local UI display and single-packet WebRTC control relay.
+pub fn normalize_art(raw: &[u8]) -> Option<Vec<u8>> {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::imageops::FilterType;
+
+    let img = image::load_from_memory(raw).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    let cropped = img.crop_imm(x, y, side, side);
+    let thumb = cropped.resize_exact(96, 96, FilterType::Triangle).to_rgb8();
+
+    let mut out = Vec::with_capacity(8 * 1024);
+    let mut enc = JpegEncoder::new_with_quality(&mut out, 82);
+    enc.encode_image(&thumb).ok()?;
+    if out.is_empty() || out.len() > MAX_TRACK_ART_BYTES {
+        return None;
+    }
+    Some(out)
+}
+
+/// Read the currently playing track's title, artist, and (optionally) album cover thumbnail.
+/// Pass `fetch_art = false` on steady-state polls when you only want to check if `(title, artist)` changed.
+pub fn current_track(hint: Option<&str>, fetch_art: bool) -> Option<TrackInfo> {
+    #[cfg(windows)]
+    {
+        current_track_windows(hint, fetch_art)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        current_track_linux(hint, fetch_art)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (hint, fetch_art);
+        None
+    }
+}
+
+#[cfg(windows)]
+fn session_matches_hint(aumid_lower: &str, hint_stem: &str) -> bool {
+    if hint_stem.is_empty() {
+        return false;
+    }
+    if aumid_lower.contains(hint_stem) {
+        return true;
+    }
+    match hint_stem {
+        "applemusic" | "itunes" | "music.ui" => {
+            aumid_lower.contains("applemusic")
+                || aumid_lower.contains("appleinc.applemusic")
+                || aumid_lower.contains("itunes")
+        }
+        "msedge" | "edge" => aumid_lower.contains("msedge") || aumid_lower.contains("edge"),
+        "ytmusic" | "youtube-music" | "youtube music" => aumid_lower.contains("youtube"),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn current_track_windows(hint: Option<&str>, fetch_art: bool) -> Option<TrackInfo> {
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSession,
+        GlobalSystemMediaTransportControlsSessionManager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    };
+    use windows::Storage::Streams::DataReader;
+
+    let _ = wasapi::initialize_mta();
+
+    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .ok()?
+        .join()
+        .ok()?;
+
+    let hint_lower = hint.unwrap_or("").trim().to_ascii_lowercase();
+    let hint_file = hint_lower.rsplit(['/', '\\']).next().unwrap_or(&hint_lower);
+    let hint_stem = hint_file.strip_suffix(".exe").unwrap_or(hint_file).to_string();
+
+    // Prefer a session matching the hosted app (playing preferred over paused),
+    // otherwise fall back to Windows' current active media session.
+    let mut best: Option<(u8, GlobalSystemMediaTransportControlsSession)> = None;
+    if let Ok(sessions) = manager.GetSessions() {
+        let count = sessions.Size().unwrap_or(0);
+        for i in 0..count {
+            let Ok(sess) = sessions.GetAt(i) else { continue };
+            let aumid = sess
+                .SourceAppUserModelId()
+                .map(|s| s.to_string().to_ascii_lowercase())
+                .unwrap_or_default();
+            let playing = sess
+                .GetPlaybackInfo()
+                .and_then(|p| p.PlaybackStatus())
+                .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                .unwrap_or(false);
+            let matches = session_matches_hint(&aumid, &hint_stem);
+            let score = match (matches, playing) {
+                (true, true) => 4,
+                (true, false) => 3,
+                (false, true) => 2,
+                (false, false) => 1,
+            };
+            if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                best = Some((score, sess));
+            }
+        }
+    }
+
+    let session = best
+        .map(|(_, s)| s)
+        .or_else(|| manager.GetCurrentSession().ok())?;
+
+    let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let title = props
+        .Title()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(140)
+        .collect::<String>();
+    let artist = props
+        .Artist()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(120)
+        .collect::<String>();
+
+    if title.is_empty() && artist.is_empty() {
+        return None;
+    }
+
+    let art = if fetch_art {
+        props.Thumbnail().ok().and_then(|thumb_ref| {
+            let stream = thumb_ref.OpenReadAsync().ok()?.join().ok()?;
+            let size = stream.Size().ok()? as usize;
+            if size == 0 || size > 4 * 1024 * 1024 {
+                return None;
+            }
+            let input = stream.GetInputStreamAt(0).ok()?;
+            let reader = DataReader::CreateDataReader(&input).ok()?;
+            let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()? as usize;
+            if loaded == 0 {
+                return None;
+            }
+            let mut raw = vec![0u8; loaded];
+            reader.ReadBytes(&mut raw).ok()?;
+            normalize_art(&raw)
+        })
+    } else {
+        None
+    };
+
+    Some(TrackInfo { title, artist, art })
+}
+
+#[cfg(target_os = "linux")]
+fn current_track_linux(hint: Option<&str>, fetch_art: bool) -> Option<TrackInfo> {
+    use std::process::Command;
+
+    if !crate::capture::have_tool("playerctl") {
+        return None;
+    }
+    let fmt = "{{title}}\t{{artist}}\t{{mpris:artUrl}}";
+    let run = |args: &[&str]| -> Option<String> {
+        let out = Command::new("playerctl").args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let line = hint
+        .and_then(|h| run(&["-p", h, "metadata", "--format", fmt]))
+        .or_else(|| run(&["metadata", "--format", fmt]))?;
+
+    let mut parts = line.splitn(3, '\t');
+    let title: String = parts.next().unwrap_or("").trim().chars().take(140).collect();
+    let artist: String = parts.next().unwrap_or("").trim().chars().take(120).collect();
+    let art_url = parts.next().unwrap_or("").trim();
+
+    if title.is_empty() && artist.is_empty() {
+        return None;
+    }
+
+    let art = if fetch_art && !art_url.is_empty() {
+        if let Some(path) = art_url.strip_prefix("file://") {
+            std::fs::read(path).ok().and_then(|raw| normalize_art(&raw))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Some(TrackInfo { title, artist, art })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_art_crops_and_encodes_jpeg() {
+        // Build a tiny synthetic 160x120 RGB PNG in memory
+        let img = image::RgbImage::from_fn(160, 120, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        let thumb = normalize_art(&png_bytes).expect("thumbnail should encode");
+        assert!(thumb.len() <= MAX_TRACK_ART_BYTES);
+        let decoded = image::load_from_memory(&thumb).unwrap();
+        assert_eq!(decoded.width(), 96);
+        assert_eq!(decoded.height(), 96);
+    }
+
+    #[test]
+    fn current_track_does_not_panic() {
+        let _ = current_track(Some("spotify.exe"), true);
+    }
 }

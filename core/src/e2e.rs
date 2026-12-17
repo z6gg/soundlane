@@ -53,15 +53,8 @@ fn connect(host: &CoreHandle, name: &str) -> (CoreHandle, u32) {
     (guest, id)
 }
 
-fn chat_from(core: &CoreHandle, who: &str, text: &str) {
-    wait_for(core, 15, |e| match e {
-        Event::ChatMessage { from, text: t, own: false } if from == who && t == text => Some(()),
-        _ => None,
-    });
-}
-
 #[test]
-fn host_and_guest_chat_audio_permissions() {
+fn host_and_guest_audio_permissions() {
     let host = start_host("hosty");
     let (guest, id) = connect(&host, "gus");
     assert_eq!(id, 1);
@@ -73,18 +66,6 @@ fn host_and_guest_chat_audio_permissions() {
     });
     assert_eq!(lat.delay_ms, 400);
     assert!(lat.rtt_ms.unwrap() < 1000.0);
-
-    // chat both ways
-    guest.send(Command::SendChat("hello host".into()));
-    wait_for(&guest, 10, |e| match e {
-        Event::ChatMessage { from, text, own: true } if from == "gus" && text == "hello host" => {
-            Some(())
-        }
-        _ => None,
-    });
-    chat_from(&host, "gus", "hello host");
-    host.send(Command::SendChat("hello guest".into()));
-    chat_from(&guest, "hosty", "hello guest");
 
     // permissions
     guest.send(Command::NextTrack);
@@ -161,16 +142,19 @@ fn handoff_moves_the_party_to_another_peer() {
     wait_for(&host, 60, |e| matches!(e, Event::RoleChanged(Role::Guest)).then_some(()));
     wait_for(&b, 60, |e| matches!(e, Event::RoleChanged(Role::Guest)).then_some(()));
 
-    // the new party works: bob and the old host chat with alice (new host) and each other
-    b.send(Command::SendChat("hi from bob".into()));
-    chat_from(&a, "bob", "hi from bob");
-    chat_from(&host, "bob", "hi from bob");
-    a.send(Command::SendChat("alice runs this".into()));
-    chat_from(&b, "alice", "alice runs this");
-    chat_from(&host, "alice", "alice runs this");
+    // the new party works: alice (new host) has both bob and the old host connected
+    a.send(Command::ListPeers);
+    wait_for(&a, 15, |e| match e {
+        Event::Peers(p) if p.len() == 2 => Some(()),
+        _ => None,
+    });
 
-    // and audio now comes from alice
+    // and audio now comes from alice to both guests
     wait_for(&b, 20, |e| match e {
+        Event::Latency(l) if l.frames > 30 && l.rtt_ms.is_some() => Some(()),
+        _ => None,
+    });
+    wait_for(&host, 20, |e| match e {
         Event::Latency(l) if l.frames > 30 && l.rtt_ms.is_some() => Some(()),
         _ => None,
     });
@@ -189,8 +173,11 @@ fn declined_handoff_keeps_the_host() {
         Event::HandoffStatus(s) if s.contains("still the host") => Some(()),
         _ => None,
     });
-    host.send(Command::SendChat("still here".into()));
-    chat_from(&a, "hosty", "still here");
+    host.send(Command::ListPeers);
+    wait_for(&host, 10, |e| match e {
+        Event::Peers(p) if p.len() == 1 && p[0].name == "alice" => Some(()),
+        _ => None,
+    });
     host.send(Command::Quit);
 }
 
@@ -206,4 +193,254 @@ fn bad_codes_are_rejected() {
     wait_for(&host, 10, |e| matches!(e, Event::Error(m) if m.contains("bad answer")).then_some(()));
     host.send(Command::Quit);
     guest.send(Command::Quit);
+}
+
+// ---- Local fake ntfy HTTP server for offline room-code E2E tests ----------------
+
+struct FakeNtfy {
+    url: String,
+    stop: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for FakeNtfy {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+fn spawn_fake_ntfy() -> FakeNtfy {
+    use parking_lot::Mutex;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::sync::broadcast;
+
+    let stop = tokio_util::sync::CancellationToken::new();
+    let stop_bg = stop.clone();
+    let (addr_tx, addr_rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
+
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let _ = addr_tx.send(addr);
+            let topics: Arc<Mutex<HashMap<String, broadcast::Sender<String>>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+
+            loop {
+                let accept = tokio::select! {
+                    _ = stop_bg.cancelled() => break,
+                    res = listener.accept() => res,
+                };
+                let Ok((stream, _)) = accept else { break };
+                let topics = topics.clone();
+                let stop_conn = stop_bg.clone();
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut reader = BufReader::new(r);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let parts: Vec<&str> = req_line.split_whitespace().collect();
+                    if parts.len() < 2 {
+                        return;
+                    }
+                    let (method, path) = (parts[0].to_string(), parts[1].to_string());
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut hdr = String::new();
+                        if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let trimmed = hdr.trim();
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = trimmed.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+
+                    let get_tx = |topic: &str| {
+                        let mut map = topics.lock();
+                        map.entry(topic.to_string())
+                            .or_insert_with(|| broadcast::channel(64).0)
+                            .clone()
+                    };
+
+                    if method == "GET" && path.ends_with("/json") {
+                        let topic = path
+                            .trim_start_matches('/')
+                            .trim_end_matches("/json")
+                            .to_string();
+                        let mut rx = get_tx(&topic).subscribe();
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n";
+                        if w.write_all(hdr.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let open = format!("{{\"event\":\"open\",\"topic\":\"{topic}\"}}\n");
+                        let chunk = format!("{:x}\r\n{open}\r\n", open.len());
+                        if w.write_all(chunk.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let _ = w.flush().await;
+                        loop {
+                            let msg = tokio::select! {
+                                _ = stop_conn.cancelled() => break,
+                                res = rx.recv() => match res {
+                                    Ok(m) => m,
+                                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                    Err(_) => break,
+                                }
+                            };
+                            let line = format!(
+                                "{}\n",
+                                serde_json::json!({
+                                    "event": "message",
+                                    "topic": topic,
+                                    "message": msg,
+                                })
+                            );
+                            let chunk = format!("{:x}\r\n{line}\r\n", line.len());
+                            if w.write_all(chunk.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            let _ = w.flush().await;
+                        }
+                    } else if method == "POST" {
+                        let topic = path.trim_start_matches('/').to_string();
+                        let mut body = vec![0u8; content_len];
+                        if content_len > 0 && reader.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let text = String::from_utf8_lossy(&body).to_string();
+                        let tx = get_tx(&topic);
+                        let _ = tx.send(text);
+                        let _ = w
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                            .await;
+                        let _ = w.flush().await;
+                    }
+                });
+            }
+        });
+    });
+
+    let addr = addr_rx.recv_timeout(Duration::from_secs(5)).expect("fake ntfy addr");
+    FakeNtfy { url: format!("http://{addr}"), stop }
+}
+
+fn start_signalled_host(name: &str, signal_url: &str) -> (CoreHandle, String) {
+    let core = spawn();
+    let mut o = HostOptions::new(Source::App("@sine".into()), name);
+    o.mute_host = true;
+    o.net.signal = Some(signal_url.into());
+    core.send(Command::Host(o));
+    wait_for(&core, 10, |e| matches!(e, Event::Hosting { .. }).then_some(()));
+    let code = wait_for(&core, 10, |e| match e {
+        Event::RoomCode { code, locked: false } => Some(code.clone()),
+        _ => None,
+    });
+    (core, code)
+}
+
+fn join_by_room_code(host: &CoreHandle, signal_url: &str, room_code: &str, name: &str) -> (CoreHandle, u32) {
+    let guest = spawn();
+    let mut opts = JoinOptions::new(name);
+    opts.net.signal = Some(signal_url.into());
+    guest.send(Command::Join { invite: room_code.into(), options: opts });
+    let id = wait_for(host, 30, |e| match e {
+        Event::PeerJoined { id, name: n } if n == name => Some(*id),
+        Event::ConnectFailed { diagnosis } => panic!("connect failed:\n{diagnosis}"),
+        _ => None,
+    });
+    wait_for(&guest, 20, |e| match e {
+        Event::AnswerReady { .. } => panic!("short room code must not emit AnswerReady"),
+        Event::Connected { .. } => Some(()),
+        _ => None,
+    });
+    (guest, id)
+}
+
+#[test]
+fn room_code_multi_guest_join_and_audio() {
+    let ntfy = spawn_fake_ntfy();
+    let (host, code) = start_signalled_host("hosty", &ntfy.url);
+    assert_eq!(code.len(), 7);
+
+    // Join first guest using lowercase, no-dash form
+    let messy_code = code.replace('-', "").to_lowercase();
+    let (alice, alice_id) = join_by_room_code(&host, &ntfy.url, &messy_code, "alice");
+    assert_eq!(alice_id, 1);
+
+    // Join second guest using the exact same reusable room code
+    let (bob, bob_id) = join_by_room_code(&host, &ntfy.url, &code, "bob");
+    assert_eq!(bob_id, 2);
+
+    // Audio flows to both guests
+    wait_for(&alice, 20, |e| {
+        matches!(e, Event::Latency(l) if l.frames > 20 && l.rtt_ms.is_some()).then_some(())
+    });
+    wait_for(&bob, 20, |e| {
+        matches!(e, Event::Latency(l) if l.frames > 20 && l.rtt_ms.is_some()).then_some(())
+    });
+
+    // Both guests are registered on the host
+    host.send(Command::ListPeers);
+    wait_for(&host, 10, |e| match e {
+        Event::Peers(p) if p.len() == 2 => Some(()),
+        _ => None,
+    });
+
+    host.send(Command::Quit);
+    wait_for(&alice, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
+    wait_for(&bob, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
+}
+
+#[test]
+fn room_code_lock_unlock_regenerate_and_invalid_retry() {
+    let ntfy = spawn_fake_ntfy();
+    let (host, code1) = start_signalled_host("hosty", &ntfy.url);
+
+    // Lock and unlock same code
+    host.send(Command::SetRoomLocked(true));
+    let locked_code = wait_for(&host, 10, |e| match e {
+        Event::RoomCode { code, locked: true } => Some(code.clone()),
+        _ => None,
+    });
+    assert_eq!(locked_code, code1);
+
+    host.send(Command::SetRoomLocked(false));
+    let unlocked_code = wait_for(&host, 10, |e| match e {
+        Event::RoomCode { code, locked: false } => Some(code.clone()),
+        _ => None,
+    });
+    assert_eq!(unlocked_code, code1);
+
+    // Regenerate produces a fresh code
+    host.send(Command::RegenerateRoomCode);
+    let code2 = wait_for(&host, 10, |e| match e {
+        Event::RoomCode { code, locked: false } => Some(code.clone()),
+        _ => None,
+    });
+    assert_ne!(code2, code1);
+
+    // Invalid code emits Error without ending core, allowing retry with valid code2 on same handle
+    let guest = spawn();
+    let mut bad_opts = JoinOptions::new("carol");
+    bad_opts.net.signal = Some(ntfy.url.clone());
+    guest.send(Command::Join { invite: "BAD-0O1".into(), options: bad_opts.clone() });
+    wait_for(&guest, 5, |e| matches!(e, Event::Error(m) if m.contains("bad room code")).then_some(()));
+
+    guest.send(Command::Join { invite: code2, options: bad_opts });
+    wait_for(&host, 30, |e| matches!(e, Event::PeerJoined { name, .. } if name == "carol").then_some(()));
+    wait_for(&guest, 20, |e| matches!(e, Event::Connected { .. }).then_some(()));
+
+    host.send(Command::Quit);
+    wait_for(&guest, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
 }

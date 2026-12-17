@@ -49,7 +49,7 @@ impl DeviceCapture {
             .unwrap_or_else(|| "device".into());
         Self {
             device,
-            label: format!("{label}"),
+            label,
             rx: Mutex::new(None),
             stream: Mutex::new(None),
             stopped: AtomicBool::new(false),
@@ -169,7 +169,7 @@ pub fn find_process(spec: &str) -> Option<(u32, String, usize)> {
     }
     let pids: Vec<u32> = procs.iter().map(|p| p.0).collect();
     let mut roots: Vec<&(u32, Option<u32>, String)> =
-        procs.iter().filter(|p| p.1.map_or(true, |pp| !pids.contains(&pp))).collect();
+        procs.iter().filter(|p| p.1.is_none_or(|pp| !pids.contains(&pp))).collect();
     if roots.is_empty() {
         roots = procs.iter().collect();
     }
@@ -243,8 +243,10 @@ fn wasapi_loop(pid: u32, tx: mpsc::SyncSender<Vec<i16>>, stop: Arc<AtomicBool>, 
         if n > 0 {
             let bytes: Vec<u8> = q.drain(..n).collect();
             let samples: Vec<i16> = bytes
-                .chunks_exact(4)
-                .map(|b| (f32::from_le_bytes([b[0], b[1], b[2], b[3]]).clamp(-1.0, 1.0) * 32767.0) as i16)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| (f32::from_le_bytes(*b).clamp(-1.0, 1.0) * 32767.0) as i16)
                 .collect();
             if tx.try_send(samples).is_err() && stop.load(Ordering::Relaxed) {
                 break;
@@ -388,25 +390,173 @@ pub fn list_sink_inputs() -> Result<Vec<SinkInput>> {
     Ok(res)
 }
 
-/// Apps currently playing (Linux). Windows has no equivalent list.
+/// Apps with active or open audio sessions (Windows via WASAPI, Linux via PulseAudio/PipeWire).
 pub fn list_apps() -> Vec<String> {
-    if !(cfg!(unix) && have_tool("pactl")) {
-        return Vec::new();
+    #[cfg(windows)]
+    {
+        list_windows_audio_apps()
     }
-    let me = std::process::id().to_string();
-    let mut seen: std::collections::BTreeMap<String, String> = Default::default();
-    for s in list_sink_inputs().unwrap_or_default() {
-        if s.prop("application.process.id") == me {
+    #[cfg(not(windows))]
+    {
+        if !(cfg!(unix) && have_tool("pactl")) {
+            return Vec::new();
+        }
+        let me = std::process::id().to_string();
+        let mut seen: std::collections::BTreeMap<String, String> = Default::default();
+        for s in list_sink_inputs().unwrap_or_default() {
+            if s.prop("application.process.id") == me {
+                continue;
+            }
+            let key = if s.prop("application.process.binary").is_empty() {
+                s.app_key()
+            } else {
+                s.prop("application.process.binary").to_string()
+            };
+            seen.insert(key, s.prop("media.name").chars().take(55).collect());
+        }
+        seen.into_iter().map(|(k, v)| format!("{k}   {v}")).collect()
+    }
+}
+
+#[cfg(windows)]
+fn list_windows_audio_apps() -> Vec<String> {
+    use std::collections::BTreeMap;
+    use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System};
+    use windows::core::Interface;
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::Media::Audio::{
+        eRender, AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
+        IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+    let _ = wasapi::initialize_mta();
+
+    let Ok(sys) = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::everything()),
+    ) else {
+        return Vec::new();
+    };
+    let my_pid = std::process::id();
+
+    // Map lowercase exe name -> (priority, display_exe_name)
+    // priority: 2 = currently playing WASAPI session, 1 = open/paused WASAPI session, 0 = running known audio/browser app
+    let mut found: BTreeMap<String, (u8, String)> = BTreeMap::new();
+
+    unsafe {
+        if let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        {
+            if let Ok(devices) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+                let dev_count = devices.GetCount().unwrap_or(0);
+                for d in 0..dev_count {
+                    let Ok(device) = devices.Item(d) else {
+                        continue;
+                    };
+                    let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                        continue;
+                    };
+                    let Ok(sessions) = mgr.GetSessionEnumerator() else {
+                        continue;
+                    };
+                    let sess_count = sessions.GetCount().unwrap_or(0);
+                    for i in 0..sess_count {
+                        let Ok(ctrl) = sessions.GetSession(i) else {
+                            continue;
+                        };
+                        let state = match ctrl.GetState() {
+                            Ok(s) => s,
+                            Err(_) => continue,
+                        };
+                        if state == AudioSessionStateExpired {
+                            continue;
+                        }
+                        let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                            continue;
+                        };
+                        if ctrl2.IsSystemSoundsSession() == S_OK {
+                            continue;
+                        }
+                        let Ok(pid) = ctrl2.GetProcessId() else {
+                            continue;
+                        };
+                        if pid == 0 || pid == my_pid {
+                            continue;
+                        }
+                        let Some(proc) = sys.process(Pid::from_u32(pid)) else {
+                            continue;
+                        };
+                        let name = proc.name().to_string_lossy().into_owned();
+                        if name.is_empty() {
+                            continue;
+                        }
+                        let key = name.to_ascii_lowercase();
+                        let prio = if state == AudioSessionStateActive { 2 } else { 1 };
+                        found
+                            .entry(key)
+                            .and_modify(|e| {
+                                if prio > e.0 {
+                                    e.0 = prio;
+                                }
+                            })
+                            .or_insert((prio, name));
+                    }
+                }
+            }
+        }
+    }
+
+    // Also include currently running well-known music/media/browser apps even if they
+    // have not started playing audio yet (so users can pick Spotify, Chrome, etc. before hitting Play).
+    for (pid, proc) in sys.processes() {
+        if pid.as_u32() == 0 || pid.as_u32() == my_pid {
             continue;
         }
-        let key = if s.prop("application.process.binary").is_empty() {
-            s.app_key()
-        } else {
-            s.prop("application.process.binary").to_string()
-        };
-        seen.insert(key, s.prop("media.name").chars().take(55).collect());
+        let name = proc.name().to_string_lossy().into_owned();
+        let key = name.to_ascii_lowercase();
+        let stem = key.strip_suffix(".exe").unwrap_or(&key);
+        if is_known_media_app(stem) {
+            found.entry(key).or_insert((0, name));
+        }
     }
-    seen.into_iter().map(|(k, v)| format!("{k}   {v}")).collect()
+
+    // Active playing sessions first, then open/paused audio sessions, then running media apps; alphabetical within each group.
+    let mut list: Vec<(u8, String)> = found.into_values().collect();
+    list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    list.into_iter().map(|(_, name)| name).collect()
+}
+
+#[cfg(windows)]
+fn is_known_media_app(stem: &str) -> bool {
+    matches!(
+        stem,
+        "spotify"
+            | "applemusic"
+            | "itunes"
+            | "music.ui"
+            | "anghami"
+            | "deezer"
+            | "tidal"
+            | "soundcloud"
+            | "youtube music"
+            | "youtube-music"
+            | "ytmusic"
+            | "vlc"
+            | "foobar2000"
+            | "musicbee"
+            | "aimp"
+            | "winamp"
+            | "discord"
+            | "vesktop"
+            | "chrome"
+            | "firefox"
+            | "msedge"
+            | "brave"
+            | "opera"
+            | "vivaldi"
+            | "zen"
+            | "librewolf"
+    )
 }
 
 pub struct PulseAppCapture {
@@ -529,7 +679,7 @@ impl Capture for PulseAppCapture {
         let out = g.as_mut()?;
         let mut buf = vec![0u8; FRAME_SAMPLES * 2];
         out.read_exact(&mut buf).ok()?;
-        Some(buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+        Some(buf.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect())
     }
     fn stop(&self) {
         if self.stopped.swap(true, Ordering::SeqCst) {
@@ -620,5 +770,16 @@ mod tests {
         assert_eq!(pid, me);
         assert_eq!(n, 1);
         assert!(find_process("definitely-not-a-process-xyz").is_none());
+    }
+
+    #[test]
+    fn list_apps_does_not_panic_and_returns_valid_names() {
+        let apps = list_apps();
+        assert!(apps.iter().all(|a| !a.trim().is_empty()));
+        // Case-insensitively deduplicated
+        let mut lower: Vec<String> = apps.iter().map(|a| a.to_ascii_lowercase()).collect();
+        lower.sort();
+        lower.dedup();
+        assert_eq!(lower.len(), apps.len());
     }
 }

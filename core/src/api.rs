@@ -1,6 +1,6 @@
 //! The frozen public API of soundlane-core.
 //!
-//! Frontends (cli / tui / gui) talk to the core ONLY through these types:
+//! Frontends (cli / gui) talk to the core ONLY through these types:
 //! they send [`Command`]s in and receive [`Event`]s out over channels.
 //! Frontends must never touch WebRTC or audio.
 //!
@@ -26,6 +26,8 @@ pub struct NetOptions {
     pub stun: Option<String>,
     /// `"url,user,pass"` (several urls separated by `|`).
     pub turn: Option<String>,
+    /// Signalling broker base URL (e.g. [`DEFAULT_SIGNAL`]). `None` = manual `O-...` / `A-...` codes only.
+    pub signal: Option<String>,
     /// Output device index. `None` = default device.
     pub output: Option<u32>,
 }
@@ -104,12 +106,18 @@ pub enum Command {
     // ----- start a session (first command) -----
     /// `host(app)`: open a room broadcasting `options.source`.
     Host(HostOptions),
-    /// `join(invite)`: join a room from the host's invite code. The core replies
-    /// with [`Event::AnswerReady`] that the user must send back to the host.
+    /// `join(invite)`: join a room from either a short room code (`K7M-4QP`) via the
+    /// signalling broker or a manual `O-...` invite code. Manual invites reply with
+    /// [`Event::AnswerReady`] that the user must send back to the host; short room codes
+    /// connect directly to [`Event::Connected`].
     Join { invite: String, options: JoinOptions },
 
     // ----- host -----
-    /// Create one more invite (`InviteReady` follows).
+    /// Lock or unlock the host's reusable short room code (stops/resumes new joins).
+    SetRoomLocked(bool),
+    /// Replace the host's reusable short room code with a fresh one (and unlock it).
+    RegenerateRoomCode,
+    /// Create one more manual invite (`InviteReady` follows).
     NewInvite,
     /// The host pastes the answer code the guest sent back.
     SubmitAnswer(String),
@@ -133,8 +141,6 @@ pub enum Command {
     DeclineHandoff,
 
     // ----- both -----
-    /// `send_chat(text)`
-    SendChat(String),
     /// `set_volume(0..=100)`
     SetVolume(u8),
     /// Toggle play/pause on the host's player (host: locally; guest: needs permission).
@@ -183,11 +189,23 @@ pub struct LatencyInfo {
     pub frames: u64,
 }
 
+/// Currently playing track metadata (from Windows SMTC or Linux MPRIS/playerctl),
+/// also relayed from host to guests over the control channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackInfo {
+    pub title: String,
+    pub artist: String,
+    /// Small JPEG/PNG cover art thumbnail bytes, if available.
+    pub art: Option<Vec<u8>>,
+}
+
 /// Core -> frontend.
 #[derive(Debug, Clone)]
 pub enum Event {
     /// The room is open (host).
     Hosting { app: String, delay_ms: u32, monitored: bool, note: Option<String> },
+    /// The host's reusable short room code is active (or updated via lock/regenerate).
+    RoomCode { code: String, locked: bool },
     /// An invite code the host must send to a friend. The core now waits for [`Command::SubmitAnswer`].
     InviteReady { code: String, stun: bool },
     /// The answer code the guest must send back to the host.
@@ -197,9 +215,11 @@ pub enum Event {
     PeerJoined { id: u32, name: String },
     PeerLeft { id: u32, name: String, reason: String },
     Peers(Vec<PeerInfo>),
-    /// `own` = message echoed from yourself.
-    ChatMessage { from: String, text: String, own: bool },
     Latency(LatencyInfo),
+    /// Real-time normalized audio energy level (`0.0..=1.0`) for visualizers.
+    AudioLevel(f32),
+    /// Currently playing track title, artist, and optional album art (`None` when unknown/cleared).
+    NowPlaying(Option<TrackInfo>),
     /// Your permissions changed (guest).
     PermissionChanged { stream: bool, media: bool },
     /// Result of a play/pause request.
@@ -223,3 +243,6 @@ pub enum Event {
 
 /// Public STUN server used by `--stun` when no url is given.
 pub const DEFAULT_STUN: &str = "stun:stun.l.google.com:19302";
+
+/// Default public signalling broker used for short reusable room codes (`XXX-XXX`).
+pub const DEFAULT_SIGNAL: &str = "https://ntfy.sh";

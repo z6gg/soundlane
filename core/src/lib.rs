@@ -23,6 +23,7 @@ pub mod media;
 pub mod mock;
 pub mod protocol;
 mod rtc;
+pub mod signal;
 pub mod sync;
 
 #[cfg(test)]
@@ -64,6 +65,8 @@ pub enum Internal {
     SwitchHost(Arc<Host>),
     /// (guest address, reason)
     GuestDone(usize, String),
+    /// Broker join failed before connecting; reset role to Idle so frontend can retry.
+    JoinFailed(usize),
 }
 
 /// The two channel ends a frontend holds. Same type for the real core and the mock.
@@ -165,6 +168,13 @@ async fn run(cmd_rx: std_mpsc::Receiver<Command>, ev: Emitter) {
                             }
                         }
                     }
+                    Internal::JoinFailed(ptr) => {
+                        if let RoleState::Guest(g) = &role {
+                            if g.ptr() == ptr {
+                                role = RoleState::Idle;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -216,24 +226,67 @@ async fn dispatch(cmd: Command, role: &mut RoleState, ev: &Emitter, int_tx: &mps
             if !matches!(role, RoleState::Idle) {
                 return ev.error("a session is already running".into());
             }
-            let g = Guest::new(options, ev.clone(), int_tx.clone());
-            match g.prepare_pc(&invite).await {
-                Ok(ans) => {
-                    ev.emit(Event::AnswerReady { code: ans });
-                    *role = RoleState::Guest(g.clone());
-                    let tx = int_tx.clone();
-                    tokio::spawn(async move {
-                        if g.wait_connected().await {
-                            g.begin_session();
-                        } else {
-                            let _ = tx.send(Internal::GuestDone(g.ptr(), "could not connect".into()));
+            if signal::is_manual_invite(&invite) {
+                let g = Guest::new(options, ev.clone(), int_tx.clone());
+                match g.prepare_pc(&invite).await {
+                    Ok(ans) => {
+                        ev.emit(Event::AnswerReady { code: ans });
+                        *role = RoleState::Guest(g.clone());
+                        let tx = int_tx.clone();
+                        tokio::spawn(async move {
+                            if g.wait_connected().await {
+                                g.begin_session();
+                            } else {
+                                let _ =
+                                    tx.send(Internal::GuestDone(g.ptr(), "could not connect".into()));
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        ev.error(format!("bad invite code: {e}"));
+                        g.close().await;
+                    }
+                }
+            } else {
+                let code = match signal::parse_room_code(&invite) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        ev.error(format!("bad room code: {e}"));
+                        return;
+                    }
+                };
+                let Some(signal_url) = options.net.signal.clone() else {
+                    ev.error(
+                        "short room codes require signalling (enable signalling or paste an O-... invite code)"
+                            .into(),
+                    );
+                    return;
+                };
+                let g = Guest::new(options, ev.clone(), int_tx.clone());
+                *role = RoleState::Guest(g.clone());
+                let ev = ev.clone();
+                let tx = int_tx.clone();
+                tokio::spawn(async move {
+                    match g.join_via_broker(signal_url, code).await {
+                        Ok(()) => {
+                            if g.wait_connected().await {
+                                g.begin_session();
+                            } else if !g.is_done() {
+                                let _ = tx.send(Internal::GuestDone(
+                                    g.ptr(),
+                                    "could not connect".into(),
+                                ));
+                            }
                         }
-                    });
-                }
-                Err(e) => {
-                    ev.error(format!("bad invite code: {e}"));
-                    g.close().await;
-                }
+                        Err(e) => {
+                            if !g.is_done() {
+                                ev.error(format!("could not join room: {e}"));
+                                g.close().await;
+                                let _ = tx.send(Internal::JoinFailed(g.ptr()));
+                            }
+                        }
+                    }
+                });
             }
         }
         other => match role {

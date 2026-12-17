@@ -1,5 +1,5 @@
 //! GUEST role: plays the host's stream through the clock-synchronised playout
-//! buffer, chats, and (with permission) streams / controls play-pause.
+//! buffer and (with permission) streams / controls media playback.
 //! Also takes part in handoffs (becoming the new host, or following one).
 
 use crate::api::*;
@@ -9,9 +9,10 @@ use crate::code::{diagnose, pack_code, unpack_code};
 use crate::host::Host;
 use crate::protocol::*;
 use crate::rtc::*;
+use crate::signal::{self, NtfyBroker, SignalBroker, SignalMsg};
 use crate::sync::{now, ClockSync, SyncPlayer, FRAME_DUR, RATE};
 use crate::{Emitter, Internal};
-use anyhow::Result;
+use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -51,6 +53,7 @@ pub struct Guest {
     stream_cap: Mutex<Option<Arc<dyn Capture>>>,
     out: Mutex<Option<StreamHandle>>,
     started: AtomicBool,
+    cancel: CancellationToken,
 }
 
 impl Guest {
@@ -85,6 +88,7 @@ impl Guest {
             stream_cap: Mutex::new(None),
             out: Mutex::new(None),
             started: AtomicBool::new(false),
+            cancel: CancellationToken::new(),
         })
     }
 
@@ -161,10 +165,10 @@ impl Guest {
             pc.on_peer_connection_state_change(Box::new(move |st| {
                 let me = me.clone();
                 Box::pin(async move {
-                    if matches!(st, RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) {
-                        if me.next.lock().is_none() {
-                            me.mark_done(format!("connection {st}"));
-                        }
+                    if matches!(st, RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed)
+                        && me.next.lock().is_none()
+                    {
+                        me.mark_done(format!("connection {st}"));
                     }
                 })
             }));
@@ -177,6 +181,98 @@ impl Guest {
         let my = gathered_local_sdp(&pc, answer).await?;
         *self.my_sdp.lock() = Some(my.clone());
         pack_code(&my, 'A')
+    }
+
+    /// Join a room using a short room code (`XXX-XXX`) via the signalling broker.
+    pub async fn join_via_broker(
+        self: &Arc<Self>,
+        signal_url: String,
+        room_code: String,
+    ) -> Result<()> {
+        let topic = signal::topic_for_code(&room_code)?;
+        let broker = NtfyBroker::new(signal_url)?;
+
+        let mut sub = tokio::select! {
+            _ = self.cancel.cancelled() => bail!("cancelled"),
+            res = broker.subscribe(&topic) => res?,
+        };
+
+        let g_nonce = signal::random_guest_nonce();
+        let knock_env = signal::seal(&room_code, &SignalMsg::Knock { g: g_nonce.clone() })?;
+
+        let mut offer_code: Option<String> = None;
+        for attempt in 0..3 {
+            tokio::select! {
+                _ = self.cancel.cancelled() => {
+                    sub.cancel();
+                    bail!("cancelled");
+                }
+                res = broker.publish(&topic, &knock_env) => res?,
+            }
+
+            let wait = if attempt < 2 { Duration::from_secs(4) } else { Duration::from_secs(6) };
+            let deadline = tokio::time::Instant::now() + wait;
+            while tokio::time::Instant::now() < deadline {
+                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let next = tokio::select! {
+                    _ = self.cancel.cancelled() => {
+                        sub.cancel();
+                        bail!("cancelled");
+                    }
+                    msg = tokio::time::timeout(rem, sub.rx.recv()) => msg,
+                };
+                match next {
+                    Ok(Some(raw)) => {
+                        if let Some(sig) = signal::open(&room_code, &raw) {
+                            match sig {
+                                SignalMsg::Offer { g, code } if g == g_nonce => {
+                                    offer_code = Some(code);
+                                    break;
+                                }
+                                SignalMsg::Reject { g, reason } if g == g_nonce => {
+                                    sub.cancel();
+                                    return Err(anyhow!(reason));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        sub.cancel();
+                        bail!("signalling connection closed");
+                    }
+                    Err(_) => break, // retry knock
+                }
+            }
+            if offer_code.is_some() {
+                break;
+            }
+        }
+
+        let Some(offer_code) = offer_code else {
+            sub.cancel();
+            bail!("room {room_code} not found or host is not accepting joins");
+        };
+
+        let answer_code = tokio::select! {
+            _ = self.cancel.cancelled() => {
+                sub.cancel();
+                bail!("cancelled");
+            }
+            res = self.prepare_pc(&offer_code) => res?,
+        };
+
+        let answer_env =
+            signal::seal(&room_code, &SignalMsg::Answer { g: g_nonce, code: answer_code })?;
+        tokio::select! {
+            _ = self.cancel.cancelled() => {
+                sub.cancel();
+                bail!("cancelled");
+            }
+            res = broker.publish(&topic, &answer_env) => res?,
+        }
+        sub.cancel();
+        Ok(())
     }
 
     /// Wait for the host's hello (up to 120 s). Emits `ConnectFailed` with a diagnosis on timeout.
@@ -279,17 +375,6 @@ impl Guest {
                 self.ev.emit(Event::Info("host ended the session".into()));
                 self.mark_done("host ended the session".into());
             }
-            "chat" => {
-                let t = clean_chat(o.get("text").and_then(|v| v.as_str()).unwrap_or(""));
-                if t.is_empty() {
-                    return;
-                }
-                let mut from = clean_name(o.get("from").and_then(|v| v.as_str()).unwrap_or(""));
-                if from.is_empty() {
-                    from = "?".into();
-                }
-                self.ev.emit(Event::ChatMessage { from, text: t, own: false });
-            }
             "relay" => {
                 let Some(msg) = o.get("msg").filter(|m| m.is_object()) else { return };
                 match msg.get("k").and_then(|v| v.as_str()) {
@@ -337,6 +422,9 @@ impl Guest {
                     message: o.get("msg").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 });
             }
+            "track" => {
+                self.ev.emit(Event::NowPlaying(parse_track_msg(&o)));
+            }
             _ => {}
         }
     }
@@ -351,6 +439,22 @@ impl Guest {
                 let mut g = self.dec.lock();
                 if let Some(d) = g.as_mut() {
                     if let Ok(pcm) = d.decode(&m[5..]) {
+                        if idx.is_multiple_of(2) {
+                            let mut sum_sq = 0.0_f32;
+                            let mut peak = 0.0_f32;
+                            let mut count = 0_usize;
+                            for &v in pcm.iter().step_by(4) {
+                                let a = v.abs();
+                                if a > peak {
+                                    peak = a;
+                                }
+                                sum_sq += a * a;
+                                count += 1;
+                            }
+                            let rms = (sum_sq / count.max(1) as f32).sqrt();
+                            let level = (rms * 1.85 + peak * 0.35).clamp(0.0, 1.0);
+                            self.ev.emit(Event::AudioLevel(level));
+                        }
                         self.player.add(idx, &pcm);
                     }
                 }
@@ -430,11 +534,11 @@ impl Guest {
         let ctl = self.ctl.lock().clone();
         let Some(ctl) = ctl else { return };
 
-        let cap = match resolve_source(&source, false).and_then(|(c, note)| {
+        let cap = match resolve_source(&source, false).map(|(c, note)| {
             if let Some(n) = note {
                 self.ev.emit(Event::Info(n));
             }
-            Ok(c)
+            c
         }) {
             Ok(c) => c,
             Err(e) => {
@@ -524,24 +628,6 @@ impl Guest {
     // ---- commands ---------------------------------------------------------------------------------
     pub async fn handle(self: &Arc<Self>, cmd: Command) {
         match cmd {
-            Command::SendChat(text) => {
-                let t = clean_chat(&text);
-                if t.is_empty() {
-                    return;
-                }
-                let c = self.ctl.lock().clone();
-                match c {
-                    Some(c) if is_open(&Some(c.clone())) => {
-                        send_text(&c, chat_to_host(&t)).await;
-                        self.ev.emit(Event::ChatMessage {
-                            from: self.opts.name.clone(),
-                            text: t,
-                            own: true,
-                        });
-                    }
-                    _ => self.ev.error("not connected".into()),
-                }
-            }
             Command::SetVolume(v) => self.player.set_volume(v.min(100) as f32 / 100.0),
             Command::SetTrim(ms) => {
                 self.player.set_trim(ms as f64 / 1000.0);
@@ -568,7 +654,10 @@ impl Guest {
     async fn request_media(&self, msg_type: &str, label: &str) {
         if !self.perm.lock().1 {
             self.ev.error("the host has not given you permission to control media".into());
-        } else if let Some(c) = self.ctl.lock().clone() {
+            return;
+        }
+        let ctl = self.ctl.lock().clone();
+        if let Some(c) = ctl {
             send_text(&c, simple(msg_type)).await;
             self.ev.emit(Event::Info(format!("asked the host for {label} ...")));
         }
@@ -653,6 +742,7 @@ impl Guest {
     }
 
     pub async fn close(&self) {
+        self.cancel.cancel();
         self.stop_stream();
         self.done.store(true, Ordering::SeqCst);
         if let Some(mut h) = self.out.lock().take() {

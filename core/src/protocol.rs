@@ -11,17 +11,17 @@
 //!   `P` f64be t1                guest -> host    (clock ping)
 //!   `R` f64be t1 + f64be t2     host -> guest    (clock pong)
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
-pub const AUDIO_BUF_LIMIT: usize = 64 * 1024;
+use crate::api::TrackInfo;
 
-pub fn clean_chat(v: &str) -> String {
-    let s: String = v.chars().filter(|c| (*c as u32) >= 32 && (*c as u32) != 127).collect();
-    s.trim().chars().take(300).collect()
-}
+pub const AUDIO_BUF_LIMIT: usize = 64 * 1024;
+pub const MAX_TRACK_ART_BYTES: usize = 48 * 1024;
 
 pub fn clean_name(v: &str) -> String {
-    clean_chat(v).chars().take(30).collect()
+    let s: String = v.chars().filter(|c| (*c as u32) >= 32 && (*c as u32) != 127).collect();
+    s.trim().chars().take(30).collect()
 }
 
 pub fn frame_a(idx: u32, opus: &[u8]) -> Vec<u8> {
@@ -78,12 +78,6 @@ pub fn hello(t0: f64, delay: f64, app: &str) -> String {
 pub fn hi(name: &str) -> String {
     json!({"t": "hi", "name": name}).to_string()
 }
-pub fn chat_from(from: &str, text: &str) -> String {
-    json!({"t": "chat", "from": from, "text": text}).to_string()
-}
-pub fn chat_to_host(text: &str) -> String {
-    json!({"t": "chat", "text": text}).to_string()
-}
 pub fn perm(stream: bool, media: bool) -> String {
     json!({"t": "perm", "stream": stream, "media": media}).to_string()
 }
@@ -109,14 +103,59 @@ pub fn relay_from(from: u32, msg: Value) -> String {
     json!({"t": "relay", "from": from, "msg": msg}).to_string()
 }
 
+/// host -> guests: `{"t":"track","title":"...","artist":"...","art":"<base64>"}`
+/// (empty title+artist clears the track display).
+pub fn track_msg(track: Option<&TrackInfo>) -> String {
+    match track {
+        Some(tr) => {
+            let mut obj = json!({
+                "t": "track",
+                "title": tr.title,
+                "artist": tr.artist,
+            });
+            if let Some(art) = tr.art.as_ref().filter(|b| !b.is_empty() && b.len() <= MAX_TRACK_ART_BYTES) {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(art);
+                obj["art"] = Value::String(b64);
+            }
+            obj.to_string()
+        }
+        None => json!({"t": "track", "title": "", "artist": ""}).to_string(),
+    }
+}
+
+/// Parse a `"track"` control message into `Option<TrackInfo>`.
+pub fn parse_track_msg(o: &Value) -> Option<TrackInfo> {
+    let clean = |s: &str, max: usize| -> String {
+        s.chars()
+            .filter(|c| (*c as u32) >= 32 && (*c as u32) != 127)
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(max)
+            .collect()
+    };
+    let title = o.get("title").and_then(|v| v.as_str()).map(|s| clean(s, 140)).unwrap_or_default();
+    let artist = o.get("artist").and_then(|v| v.as_str()).map(|s| clean(s, 120)).unwrap_or_default();
+    if title.is_empty() && artist.is_empty() {
+        return None;
+    }
+    let art = o
+        .get("art")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty() && s.len() <= MAX_TRACK_ART_BYTES * 2)
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .filter(|b| !b.is_empty() && b.len() <= MAX_TRACK_ART_BYTES);
+    Some(TrackInfo { title, artist, art })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn chat_cleaning() {
-        assert_eq!(clean_chat("  hi\x01 there\x7f \n"), "hi there");
-        assert_eq!(clean_chat(&"x".repeat(500)).len(), 300);
+    fn name_cleaning() {
+        assert_eq!(clean_name("  hi\x01 there\x7f \n"), "hi there");
+        assert_eq!(clean_name(&"x".repeat(100)).len(), 30);
     }
 
     #[test]
@@ -128,5 +167,21 @@ mod tests {
         assert_eq!(be_f64(&p[1..9]), 1.5);
         assert_eq!(be_f64(&p[9..17]), 2.5);
         assert_eq!(be_u32(&f[1..5]), 7);
+    }
+
+    #[test]
+    fn track_roundtrip_and_clear() {
+        let tr = TrackInfo {
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            art: Some(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+        };
+        let raw = track_msg(Some(&tr));
+        let val: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parse_track_msg(&val), Some(tr));
+
+        let empty_raw = track_msg(None);
+        let empty_val: Value = serde_json::from_str(&empty_raw).unwrap();
+        assert_eq!(parse_track_msg(&empty_val), None);
     }
 }
