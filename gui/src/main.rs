@@ -189,6 +189,9 @@ impl AppRuntime {
         if window.get_switch_source_text().as_str() != s.switch_source_text {
             window.set_switch_source_text(s.switch_source_text.clone().into());
         }
+        if window.get_handoff_source_text().as_str() != s.handoff_source_text {
+            window.set_handoff_source_text(s.handoff_source_text.clone().into());
+        }
 
         // Host setup
         window.set_selected_app_idx(s.selected_app_idx);
@@ -279,10 +282,30 @@ impl AppRuntime {
         window.set_modal_id(s.modal.id());
         window.set_switch_selected_idx(s.switch_selected_idx);
         window.set_switch_error(s.switch_error.clone().unwrap_or_default().into());
-        if let ModalKind::ConfirmKick { peer_name, .. } = &s.modal {
-            window.set_kick_peer_name(peer_name.clone().into());
-        } else {
-            window.set_kick_peer_name("".into());
+        window.set_handoff_pending(s.handoff_pending);
+        window.set_handoff_selected_idx(s.handoff_selected_idx);
+        window.set_handoff_error(s.handoff_error.clone().unwrap_or_default().into());
+        match &s.modal {
+            ModalKind::ConfirmKick { peer_name, .. } => {
+                window.set_kick_peer_name(peer_name.clone().into());
+                window.set_handoff_target_name(s.handoff_target_name.clone().into());
+                window.set_handoff_from_name("".into());
+            }
+            ModalKind::ConfirmHandoff { peer_name, .. } => {
+                window.set_kick_peer_name("".into());
+                window.set_handoff_target_name(peer_name.clone().into());
+                window.set_handoff_from_name("".into());
+            }
+            ModalKind::IncomingHandoff { from } => {
+                window.set_kick_peer_name("".into());
+                window.set_handoff_target_name(s.handoff_target_name.clone().into());
+                window.set_handoff_from_name(from.clone().into());
+            }
+            _ => {
+                window.set_kick_peer_name("".into());
+                window.set_handoff_target_name(s.handoff_target_name.clone().into());
+                window.set_handoff_from_name("".into());
+            }
         }
 
         // Toast
@@ -588,6 +611,11 @@ fn main() -> Result<(), slint::PlatformError> {
             r.run_outs(outs, &w);
         }
     });
+    bind!(on_request_handoff, |r, _w, peer_id| {
+        if peer_id >= 0 {
+            r.state.request_handoff(peer_id as u32);
+        }
+    });
     bind!(on_request_kick, |r, _w, peer_id| {
         if peer_id >= 0 {
             r.state.request_kick(peer_id as u32);
@@ -608,6 +636,24 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     bind!(on_confirm_kick, |r, w| {
         let outs = r.state.confirm_kick();
+        r.run_outs(outs, &w);
+    });
+    bind!(on_confirm_handoff, |r, w| {
+        let outs = r.state.confirm_handoff();
+        r.run_outs(outs, &w);
+    });
+    bind!(on_select_handoff_app, |r, _w, idx| {
+        r.state.select_handoff_app(idx);
+    });
+    bind!(on_handoff_source_edited, |r, _w, text| {
+        r.state.set_handoff_source_text(text.to_string());
+    });
+    bind!(on_accept_handoff, |r, w| {
+        let outs = r.state.accept_handoff();
+        r.run_outs(outs, &w);
+    });
+    bind!(on_decline_handoff, |r, w| {
+        let outs = r.state.decline_handoff();
         r.run_outs(outs, &w);
     });
     bind!(on_confirm_leave, |r, w| {

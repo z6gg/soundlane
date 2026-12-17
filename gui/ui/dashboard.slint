@@ -27,6 +27,7 @@ import {
     ChevronUpIcon,
     ChevronDownIcon,
     SwitchIcon,
+    CrownIcon,
 } from "icons.slint";
 
 export struct PeerRow {
@@ -59,6 +60,8 @@ export component DashboardScreen inherits Rectangle {
     in property <float> live-wave-bar: 0.08;
 
     in property <[PeerRow]> peers;
+    in property <bool> handoff-pending: false;
+    in property <string> handoff-target-name: "";
 
     // Sync drawer telemetry
     in property <string> rtt-text: "--";
@@ -81,6 +84,7 @@ export component DashboardScreen inherits Rectangle {
     callback regenerate-room-code();
     callback request-leave();
     callback toggle-peer-media(int);
+    callback request-handoff(int);
     callback request-kick(int);
     callback refresh-sync();
     callback adjust-trim(int);
@@ -630,11 +634,43 @@ export component DashboardScreen inherits Rectangle {
                             vertical-alignment: center;
                         }
                         if root.is-host && root.peers.length > 0: Text {
-                            text: "Media control";
+                            text: "Media · Host";
                             font-size: 10px;
                             font-weight: 600;
                             color: Theme.text-muted;
                             vertical-alignment: center;
+                        }
+                    }
+
+                    if root.is-host && root.handoff-pending: Rectangle {
+                        height: 28px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.border-accent;
+                        background: Theme.bg-tint-accent;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 7px;
+                            alignment: start;
+
+                            CrownIcon {
+                                icon-size: 12px;
+                                icon-color: Theme.live-fg;
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: "Waiting for " + (root.handoff-target-name != "" ? root.handoff-target-name : "listener") + " to accept host…";
+                                font-size: 11px;
+                                font-weight: 500;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                         }
                     }
 
@@ -714,13 +750,26 @@ export component DashboardScreen inherits Rectangle {
                                     }
 
                                     if root.is-host: HorizontalLayout {
-                                        spacing: 8px;
+                                        spacing: 6px;
                                         alignment: end;
 
                                         ToggleSwitch {
                                             checked: peer.can-media;
                                             y: (parent.height - self.height) / 2;
                                             toggled(_) => { root.toggle-peer-media(peer.id); }
+                                        }
+
+                                        CircleIconButton {
+                                            size: 24px;
+                                            enabled: !root.handoff-pending;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.request-handoff(peer.id); }
+                                            CrownIcon {
+                                                icon-size: 12px;
+                                                icon-color: root.handoff-pending ? Theme.text-muted : Theme.text-secondary;
+                                                x: 6px;
+                                                y: 6px;
+                                            }
                                         }
 
                                         CircleIconButton {

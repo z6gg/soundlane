@@ -27,6 +27,8 @@ pub enum ModalKind {
     ConfirmLeave,
     ConfirmClose,
     SwitchApp,
+    ConfirmHandoff { peer_id: u32, peer_name: String },
+    IncomingHandoff { from: String },
 }
 
 impl ModalKind {
@@ -38,6 +40,8 @@ impl ModalKind {
             Self::ConfirmLeave => 3,
             Self::ConfirmClose => 4,
             Self::SwitchApp => 5,
+            Self::ConfirmHandoff { .. } => 6,
+            Self::IncomingHandoff { .. } => 7,
         }
     }
 }
@@ -296,7 +300,85 @@ pub fn prettify_info_toast(raw: &str) -> (String, ToastKind) {
         return (msg, ToastKind::Info);
     }
 
+    if let Some(rest) = trimmed.strip_prefix("switching to the new party host:") {
+        let host_name = rest.trim();
+        let msg = if host_name.is_empty() || host_name == "?" {
+            "Switching to new host…".into()
+        } else {
+            format!("Switching to {host_name} as host…")
+        };
+        return (msg, ToastKind::Info);
+    }
+
     (raw.to_string(), ToastKind::Info)
+}
+
+pub fn prettify_handoff_status(raw: &str) -> (String, ToastKind, bool) {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    if lower.starts_with("asking ") {
+        let cleaned = strip_trailing_parenthetical(trimmed);
+        let name = cleaned
+            .strip_prefix("asking ")
+            .and_then(|r| r.split(" to become").next())
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let msg = match name {
+            Some(n) => format!("Waiting for {n} to accept…"),
+            None => "Waiting for guest to accept…".into(),
+        };
+        return (msg, ToastKind::Info, true);
+    }
+
+    if let Some(name) = trimmed.strip_suffix(" declined") {
+        let name = name.trim();
+        let msg = if name.is_empty() {
+            "Host handoff declined".into()
+        } else {
+            format!("{name} declined host handoff")
+        };
+        return (msg, ToastKind::Warning, false);
+    }
+
+    if lower == "declined" {
+        return ("Declined host handoff".into(), ToastKind::Info, false);
+    }
+
+    if lower.contains("still the host") {
+        return (
+            "Host handoff cancelled — you're still host".into(),
+            ToastKind::Warning,
+            false,
+        );
+    }
+
+    if lower.contains("cancelled") {
+        return ("Host handoff cancelled".into(), ToastKind::Warning, false);
+    }
+
+    if lower.contains("you are now the party host") {
+        return ("You're now the host".into(), ToastKind::Success, false);
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("handoff done:") {
+        let cleaned = rest.trim();
+        let name = cleaned
+            .strip_suffix(" is now the party host")
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let msg = match name {
+            Some(n) => format!("{n} is now the host"),
+            None => "Host handoff complete".into(),
+        };
+        return (msg, ToastKind::Success, false);
+    }
+
+    if lower.starts_with("handoff done") {
+        return ("Host handoff complete".into(), ToastKind::Success, false);
+    }
+
+    (capitalize_first(trimmed), ToastKind::Info, false)
 }
 
 pub struct GuiState {
@@ -356,6 +438,13 @@ pub struct GuiState {
     pub switch_source_text: String,
     pub switch_selected_idx: i32,
     pub switch_error: Option<String>,
+
+    // Host Handoff state
+    pub handoff_pending: bool,
+    pub handoff_target_name: String,
+    pub handoff_source_text: String,
+    pub handoff_selected_idx: i32,
+    pub handoff_error: Option<String>,
 
     // Real sound-reactive waveform state
     pub audio_level: f32,
@@ -446,6 +535,11 @@ impl GuiState {
             switch_source_text: String::new(),
             switch_selected_idx: -1,
             switch_error: None,
+            handoff_pending: false,
+            handoff_target_name: String::new(),
+            handoff_source_text: String::new(),
+            handoff_selected_idx: -1,
+            handoff_error: None,
             audio_level: 0.0,
             audio_stale_ticks: 0,
             audio_avg: 0.0,
@@ -537,6 +631,11 @@ impl GuiState {
         self.switch_source_text.clear();
         self.switch_selected_idx = -1;
         self.switch_error = None;
+        self.handoff_pending = false;
+        self.handoff_target_name.clear();
+        self.handoff_source_text.clear();
+        self.handoff_selected_idx = -1;
+        self.handoff_error = None;
         self.can_media = false;
         self.can_stream = false;
         self.peers.clear();
@@ -981,6 +1080,79 @@ impl GuiState {
         Vec::new()
     }
 
+    pub fn request_handoff(&mut self, peer_id: u32) {
+        if !self.is_host() || self.handoff_pending {
+            return;
+        }
+        if let Some(peer) = self.peers.iter().find(|p| p.id == peer_id) {
+            self.modal = ModalKind::ConfirmHandoff {
+                peer_id,
+                peer_name: peer.name.clone(),
+            };
+        }
+    }
+
+    pub fn confirm_handoff(&mut self) -> Vec<Out> {
+        if !self.is_host() || self.handoff_pending {
+            return Vec::new();
+        }
+        if let ModalKind::ConfirmHandoff { peer_id, peer_name } = self.modal.clone() {
+            self.modal = ModalKind::None;
+            self.handoff_pending = true;
+            self.handoff_target_name = peer_name.clone();
+            self.set_toast(
+                format!("Waiting for {peer_name} to accept…"),
+                ToastKind::Info,
+            );
+            return vec![Out::Core(Command::Handoff(peer_id))];
+        }
+        Vec::new()
+    }
+
+    pub fn select_handoff_app(&mut self, index: i32) {
+        if index >= 0 {
+            if let Some(app) = self.apps.get(index as usize) {
+                self.handoff_selected_idx = index;
+                self.handoff_source_text = app.clone();
+                self.handoff_error = None;
+            }
+        }
+    }
+
+    pub fn set_handoff_source_text(&mut self, text: String) {
+        self.handoff_source_text = text;
+        self.handoff_error = None;
+        self.handoff_selected_idx = self
+            .apps
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case(self.handoff_source_text.trim()))
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+    }
+
+    pub fn accept_handoff(&mut self) -> Vec<Out> {
+        if !matches!(self.modal, ModalKind::IncomingHandoff { .. }) || self.handoff_pending {
+            return Vec::new();
+        }
+        let Some(source) = parse_source(&self.handoff_source_text) else {
+            self.handoff_error = Some("Pick an app or enter a source (e.g. spotify.exe)".into());
+            return Vec::new();
+        };
+        self.handoff_error = None;
+        self.handoff_pending = true;
+        self.set_toast("Switching host…", ToastKind::Info);
+        vec![Out::Core(Command::AcceptHandoff(source))]
+    }
+
+    pub fn decline_handoff(&mut self) -> Vec<Out> {
+        if !matches!(self.modal, ModalKind::IncomingHandoff { .. }) || self.handoff_pending {
+            return Vec::new();
+        }
+        self.modal = ModalKind::None;
+        self.handoff_error = None;
+        vec![Out::Core(Command::DeclineHandoff)]
+    }
+
     pub fn request_leave(&mut self) {
         if self.is_session_active() {
             self.modal = ModalKind::ConfirmLeave;
@@ -1022,6 +1194,12 @@ impl GuiState {
             self.exchange_error = None;
             self.code_copied_ticks = 0;
             return vec![Out::Core(Command::CancelInvite)];
+        }
+        if matches!(self.modal, ModalKind::IncomingHandoff { .. }) {
+            if self.handoff_pending {
+                return Vec::new();
+            }
+            return self.decline_handoff();
         }
         self.modal = ModalKind::None;
         Vec::new()
@@ -1129,15 +1307,34 @@ impl GuiState {
                 monitored,
                 note,
             } => {
+                let promoted_in_room = self.screen == Screen::Dashboard;
                 self.role = Some(Role::Host);
                 self.active_app = app;
                 self.host_monitored = monitored;
                 self.broadcast_muted = false;
                 self.delay_ms = delay_ms;
+                self.handoff_pending = false;
+                self.handoff_target_name.clear();
+                self.handoff_error = None;
+                if promoted_in_room {
+                    self.can_media = false;
+                    self.can_stream = false;
+                    self.latency = None;
+                    self.track = None;
+                    self.dirty_track = true;
+                    if matches!(self.modal, ModalKind::IncomingHandoff { .. }) {
+                        self.modal = ModalKind::None;
+                    }
+                }
                 if let Some(n) = note {
                     self.set_toast(n, ToastKind::Info);
                 }
-                if self.signal.is_some() {
+                if promoted_in_room {
+                    vec![
+                        Out::Core(Command::SetVolume(self.volume)),
+                        Out::Core(Command::ListPeers),
+                    ]
+                } else if self.signal.is_some() {
                     self.screen = Screen::Dashboard;
                     vec![Out::Core(Command::SetVolume(self.volume))]
                 } else {
@@ -1182,9 +1379,35 @@ impl GuiState {
                 vec![Out::CopyClipboard(code)]
             }
             Event::Connected { app } => {
+                let was_host = self.role == Some(Role::Host);
                 self.role = Some(Role::Guest);
                 self.active_app = app;
                 self.screen = Screen::Dashboard;
+                self.handoff_pending = false;
+                self.handoff_target_name.clear();
+                self.can_media = false;
+                self.can_stream = false;
+                self.track = None;
+                self.dirty_track = true;
+                if was_host {
+                    self.peers.clear();
+                    self.dirty_peers = true;
+                    self.room_code.clear();
+                    self.room_locked = false;
+                    self.room_code_copied_ticks = 0;
+                    self.host_monitored = false;
+                    self.broadcast_muted = false;
+                    self.latency = None;
+                    if matches!(
+                        self.modal,
+                        ModalKind::AddInvite
+                            | ModalKind::ConfirmKick { .. }
+                            | ModalKind::SwitchApp
+                            | ModalKind::ConfirmHandoff { .. }
+                    ) {
+                        self.modal = ModalKind::None;
+                    }
+                }
                 vec![
                     Out::Core(Command::SetVolume(self.volume)),
                     Out::Core(Command::Status),
@@ -1308,6 +1531,7 @@ impl GuiState {
                 if self.apps.is_empty() {
                     self.selected_app_idx = -1;
                     self.switch_selected_idx = -1;
+                    self.handoff_selected_idx = -1;
                 } else {
                     if self.host_source_text.trim().is_empty() {
                         self.selected_app_idx = 0;
@@ -1326,19 +1550,41 @@ impl GuiState {
                         .position(|a| a.eq_ignore_ascii_case(self.switch_source_text.trim()))
                         .map(|i| i as i32)
                         .unwrap_or(-1);
+                    if matches!(self.modal, ModalKind::IncomingHandoff { .. })
+                        && self.handoff_source_text.trim().is_empty()
+                    {
+                        self.handoff_selected_idx = 0;
+                        self.handoff_source_text = self.apps[0].clone();
+                    } else {
+                        self.handoff_selected_idx = self
+                            .apps
+                            .iter()
+                            .position(|a| a.eq_ignore_ascii_case(self.handoff_source_text.trim()))
+                            .map(|i| i as i32)
+                            .unwrap_or(-1);
+                    }
                 }
                 Vec::new()
             }
             Event::Update(status) => self.on_update_status(status),
             Event::HandoffRequested { from } => {
-                self.set_toast(
-                    format!("Declined host handoff from {from}"),
-                    ToastKind::Warning,
-                );
-                vec![Out::Core(Command::DeclineHandoff)]
+                self.handoff_pending = false;
+                self.handoff_source_text.clear();
+                self.handoff_selected_idx = -1;
+                self.handoff_error = None;
+                self.modal = ModalKind::IncomingHandoff { from };
+                vec![Out::Core(Command::ListApps)]
             }
             Event::HandoffStatus(msg) => {
-                self.set_toast(msg, ToastKind::Info);
+                let (pretty, kind, still_pending) = prettify_handoff_status(&msg);
+                self.handoff_pending = still_pending;
+                if !still_pending {
+                    self.handoff_target_name.clear();
+                    if matches!(self.modal, ModalKind::IncomingHandoff { .. }) {
+                        self.modal = ModalKind::None;
+                    }
+                }
+                self.set_toast(pretty, kind);
                 Vec::new()
             }
             Event::Info(msg) => {
@@ -1347,8 +1593,56 @@ impl GuiState {
                 Vec::new()
             }
             Event::RoleChanged(role) => {
-                self.role = Some(role);
-                Vec::new()
+                let prev = self.role.replace(role.clone());
+                self.handoff_pending = false;
+                self.handoff_target_name.clear();
+                self.handoff_error = None;
+                match role {
+                    Role::Host => {
+                        if matches!(
+                            self.modal,
+                            ModalKind::IncomingHandoff { .. } | ModalKind::ConfirmHandoff { .. }
+                        ) {
+                            self.modal = ModalKind::None;
+                        }
+                        if self.screen == Screen::Dashboard {
+                            return vec![Out::Core(Command::ListPeers)];
+                        }
+                        Vec::new()
+                    }
+                    Role::Guest => {
+                        if prev == Some(Role::Host) {
+                            self.peers.clear();
+                            self.dirty_peers = true;
+                            self.room_code.clear();
+                            self.room_locked = false;
+                            self.room_code_copied_ticks = 0;
+                            self.host_monitored = false;
+                            self.broadcast_muted = false;
+                            self.can_media = false;
+                            self.can_stream = false;
+                            self.latency = None;
+                            self.track = None;
+                            self.dirty_track = true;
+                            if matches!(
+                                self.modal,
+                                ModalKind::AddInvite
+                                    | ModalKind::ConfirmKick { .. }
+                                    | ModalKind::SwitchApp
+                                    | ModalKind::ConfirmHandoff { .. }
+                            ) {
+                                self.modal = ModalKind::None;
+                            }
+                            if self.screen == Screen::Dashboard {
+                                return vec![
+                                    Out::Core(Command::SetVolume(self.volume)),
+                                    Out::Core(Command::Status),
+                                ];
+                            }
+                        }
+                        Vec::new()
+                    }
+                }
             }
             Event::ConnectFailed { diagnosis } => {
                 match self.screen {
@@ -1399,7 +1693,18 @@ impl GuiState {
                     Screen::Dashboard if self.modal == ModalKind::SwitchApp => {
                         self.switch_error = Some(msg.clone());
                     }
-                    _ => {}
+                    Screen::Dashboard
+                        if matches!(self.modal, ModalKind::IncomingHandoff { .. }) =>
+                    {
+                        self.handoff_pending = false;
+                        self.handoff_error = Some(msg.clone());
+                    }
+                    _ => {
+                        if msg.to_ascii_lowercase().contains("handoff") {
+                            self.handoff_pending = false;
+                            self.handoff_target_name.clear();
+                        }
+                    }
                 }
                 self.set_toast(msg, ToastKind::Error);
                 Vec::new()
@@ -1687,6 +1992,18 @@ mod tests {
         let outs = s.on_core_event(Event::HandoffRequested {
             from: "host".into(),
         });
+        assert_eq!(
+            s.modal,
+            ModalKind::IncomingHandoff {
+                from: "host".into()
+            }
+        );
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListApps))));
+
+        let outs = s.decline_handoff();
+        assert_eq!(s.modal, ModalKind::None);
         assert!(outs
             .iter()
             .any(|o| matches!(o, Out::Core(Command::DeclineHandoff))));
@@ -2126,5 +2443,163 @@ mod tests {
             "steady non-beat audio should stay visibly active, got {}",
             s.wave_bars[WAVE_BAR_COUNT / 2]
         );
+    }
+
+    #[test]
+    fn host_passes_host_and_transitions_cleanly_to_guest() {
+        let mut s = make_state().with_signal(Some(soundlane_core::api::DEFAULT_SIGNAL.into()));
+        s.role = Some(Role::Host);
+        s.screen = Screen::Dashboard;
+        s.room_code = "K7M-4QP".into();
+        s.peers = vec![PeerInfo {
+            id: 3,
+            name: "alice".into(),
+            state: "connected".into(),
+            can_stream: false,
+            can_media: true,
+        }];
+
+        s.request_handoff(3);
+        assert_eq!(
+            s.modal,
+            ModalKind::ConfirmHandoff {
+                peer_id: 3,
+                peer_name: "alice".into()
+            }
+        );
+
+        let outs = s.confirm_handoff();
+        assert_eq!(s.modal, ModalKind::None);
+        assert!(s.handoff_pending);
+        assert_eq!(s.handoff_target_name, "alice");
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::Handoff(3)))));
+
+        // Status updates prettify and maintain pending state until done/declined
+        let _ = s.on_core_event(Event::HandoffStatus(
+            "asking alice to become the party host ... (waiting for them)".into(),
+        ));
+        assert!(s.handoff_pending);
+        assert_eq!(
+            s.toast.as_ref().map(|t| t.text.as_str()),
+            Some("Waiting for alice to accept…")
+        );
+
+        // Role swap to Guest clears host-only state and applies guest volume/sync
+        let outs = s.on_core_event(Event::RoleChanged(Role::Guest));
+        assert_eq!(s.role, Some(Role::Guest));
+        assert!(!s.handoff_pending);
+        assert!(s.peers.is_empty());
+        assert!(s.room_code.is_empty());
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetVolume(80)))));
+        assert!(outs.iter().any(|o| matches!(o, Out::Core(Command::Status))));
+    }
+
+    #[test]
+    fn guest_accepts_handoff_and_becomes_host_staying_on_dashboard() {
+        // Test with signal = None to ensure promoted host does NOT jump back to ExchangeHost
+        let mut s = make_state();
+        assert!(s.signal.is_none());
+        let _ = s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+        assert_eq!(s.role, Some(Role::Guest));
+
+        let outs = s.on_core_event(Event::HandoffRequested {
+            from: "alex".into(),
+        });
+        assert_eq!(
+            s.modal,
+            ModalKind::IncomingHandoff {
+                from: "alex".into()
+            }
+        );
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListApps))));
+
+        // Apps list auto-selects first app for quick 1-click acceptance
+        let _ = s.on_core_event(Event::Apps(vec!["chrome.exe".into(), "spotify.exe".into()]));
+        assert_eq!(s.handoff_selected_idx, 0);
+        assert_eq!(s.handoff_source_text, "chrome.exe");
+
+        s.select_handoff_app(1);
+        assert_eq!(s.handoff_source_text, "spotify.exe");
+
+        let outs = s.accept_handoff();
+        assert!(s.handoff_pending);
+        assert!(outs.iter().any(|o| matches!(
+            o,
+            Out::Core(Command::AcceptHandoff(Source::App(a))) if a == "spotify.exe"
+        )));
+
+        // Backdrop click must NOT cancel an in-flight accepted handoff
+        assert!(s.close_modal().is_empty());
+        assert!(matches!(s.modal, ModalKind::IncomingHandoff { .. }));
+
+        // Core promotes us to Host while staying on Dashboard
+        let outs = s.on_core_event(Event::Hosting {
+            app: "spotify.exe".into(),
+            delay_ms: 400,
+            monitored: false,
+            note: None,
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+        assert_eq!(s.role, Some(Role::Host));
+        assert_eq!(s.modal, ModalKind::None);
+        assert!(!s.handoff_pending);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListPeers))));
+        assert!(!outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::NewInvite))));
+
+        let outs = s.on_core_event(Event::RoleChanged(Role::Host));
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListPeers))));
+    }
+
+    #[test]
+    fn handoff_decline_and_cancel_recover_cleanly() {
+        let mut s = make_state();
+        s.role = Some(Role::Host);
+        s.screen = Screen::Dashboard;
+        s.peers = vec![PeerInfo {
+            id: 2,
+            name: "bob".into(),
+            state: "connected".into(),
+            can_stream: false,
+            can_media: false,
+        }];
+        s.request_handoff(2);
+        let _ = s.confirm_handoff();
+        assert!(s.handoff_pending);
+
+        let _ = s.on_core_event(Event::HandoffStatus("bob declined".into()));
+        assert!(!s.handoff_pending);
+        assert!(s.handoff_target_name.is_empty());
+        assert_eq!(
+            s.toast.as_ref().map(|t| (t.text.as_str(), t.kind)),
+            Some(("bob declined host handoff", ToastKind::Warning))
+        );
+
+        // Backdrop click on an unaccepted IncomingHandoff cleanly declines
+        let mut g = make_state();
+        g.role = Some(Role::Guest);
+        g.screen = Screen::Dashboard;
+        let _ = g.on_core_event(Event::HandoffRequested {
+            from: "alex".into(),
+        });
+        let outs = g.close_modal();
+        assert_eq!(g.modal, ModalKind::None);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::DeclineHandoff))));
     }
 }

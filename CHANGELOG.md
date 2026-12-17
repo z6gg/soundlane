@@ -9,6 +9,11 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ## [Unreleased]
 
+### Added
+- **GUI — Host Handoff UI (`gui/`):**
+  - Added host handoff controls on the Dashboard peer list with confirmation modal (`ConfirmHandoff`) and incoming handoff modal (`IncomingHandoff`) with audio source picker so guests can accept or decline host transfer without leaving the session.
+  - Added state transitions and unit tests covering host→guest demotion, guest→host promotion, and handoff decline/cancel recovery.
+
 ---
 
 ## [v0.1.0] — 2026-12-17
