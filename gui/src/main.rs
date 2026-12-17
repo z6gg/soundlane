@@ -151,12 +151,13 @@ impl AppRuntime {
         }
     }
 
-    fn sync_wave(&self) {
+    fn sync_wave(&self, window: &MainWindow) {
         for (i, &amp) in self.state.wave_bars.iter().enumerate() {
             if i < self.wave_model.row_count() {
                 self.wave_model.set_row_data(i, amp);
             }
         }
+        window.set_live_wave_bar(self.state.live_wave_bar);
     }
 
     fn sync_ui(&mut self, window: &MainWindow) {
@@ -640,21 +641,17 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // 30ms polling timer draining CoreHandle events, updating sound-reactive waveform & animations
+    // 16ms (~60Hz) polling timer draining CoreHandle events FIRST so waveform reacts immediately
     let timer = Timer::default();
     {
         let rt_c = rt.clone();
         let weak = window.as_weak();
-        timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
+        timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
             let mut r = rt_c.borrow_mut();
-            let mut ui_changed = r.state.on_tick();
-            let save_outs = r.state.flush_debounced_save();
-            if !save_outs.is_empty() {
-                r.run_outs(save_outs, &w);
-            }
+            let mut ui_changed = false;
 
             while let Some(ev) = r.core.try_recv() {
                 let is_level = matches!(ev, Event::AudioLevel(_));
@@ -665,8 +662,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
 
+            if r.state.on_tick() {
+                ui_changed = true;
+            }
+            let save_outs = r.state.flush_debounced_save();
+            if !save_outs.is_empty() {
+                r.run_outs(save_outs, &w);
+            }
+
             if r.state.screen == Screen::Dashboard {
-                r.sync_wave();
+                r.sync_wave(&w);
             }
 
             if ui_changed {

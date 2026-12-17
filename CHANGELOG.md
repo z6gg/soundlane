@@ -11,10 +11,11 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ---
 
-## Committed History (`main`)
+## [v0.1.0] — 2026-12-17
 
-### 2026-12-17 — Self-Update Engine, Live Source Switching, Broadcast Mute & CLI Removal
-#### Added
+### Added
+- **GUI — 60 Hz Live Waveform & Dark Theme Polish (`gui/`):**
+  - Switched dashboard event/waveform polling to 16 ms (~60 Hz), added `live-wave-bar` immediate reaction, improved waveform sensitivity beyond beat peaks, and refined dark theme surface colors.
 - **Core — GitHub Releases Self-Update Engine (`core/src/update.rs`, `core/src/api.rs`):**
   - Added `Command::CheckForUpdates`, `Command::InstallUpdate`, `Event::Update`, `UpdateInfo`, and `UpdateStatus` to `core/src/api.rs`, supporting both rolling `latest` builds (`0.1.0-<sha>`) and numbered `v*` semver releases.
   - Implemented streaming download with progress updates, SHA-256 verification against `SHA256SUMS.txt`, executable magic-byte checks (`MZ` / `\x7fELF`), safe Windows `.old` binary swap with rollback/startup cleanup, and atomic Unix replacement.
@@ -24,11 +25,14 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
   - Wired automatic startup update checks (`--no-update-check` to skip), manual check/install/restart controls, and download progress UI into the Welcome screen and app state.
   - Added live app-switching modal and host broadcast mute toggle on the Dashboard.
 - **CI/CD (`.github/workflows/build.yml`):**
-  - Added `SHA256SUMS.txt` checksum manifest generation to the `release` job for updater integrity verification.
-  - Dropped `soundlane-cli` release binary steps and streamlined release builds to `soundlane-gui` (Windows & Linux).
+  - Switched releases to permanent numbered `v*` tags (no longer wiping history with a single rolling `latest` tag), added `SHA256SUMS.txt` checksum generation, added Windows Defender exclusions to speed up Windows CI, skipped `--release` compiles on untagged `main` pushes, and supported hybrid local + CI artifact uploads.
 
-#### Removed
+### Removed
 - **CLI (`cli/`):** Removed the terminal CLI crate (`soundlane-cli`) and updated workspace docs (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`) accordingly.
+
+---
+
+## Earlier History (`main`)
 
 ### 2026-12-17 — Slint Desktop App, Encrypted Room Codes & Public Repo Polish (`f8cba79`..`61ea6a5`)
 #### Added

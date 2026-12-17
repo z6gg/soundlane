@@ -90,6 +90,7 @@ export component MainWindow inherits Window {
         0.2, 0.3, 0.4, 0.3, 0.5, 0.6, 0.4, 0.6, 0.7, 0.5,
         0.7, 0.8, 0.6, 0.5, 0.6, 0.5, 0.4, 0.5, 0.3, 0.2
     ];
+    in property <float> live-wave-bar: 0.08;
     in property <[PeerRow]> peers;
 
     // Sync metrics
@@ -359,6 +360,7 @@ export component MainWindow inherits Window {
                 volume: root.volume;
                 can-media-control: root.can-media-control;
                 wave-bars: root.wave-bars;
+                live-wave-bar: root.live-wave-bar;
                 peers: root.peers;
                 rtt-text: root.rtt-text;
                 offset-text: root.offset-text;

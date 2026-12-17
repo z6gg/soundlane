@@ -56,6 +56,7 @@ export component DashboardScreen inherits Rectangle {
         0.2, 0.3, 0.4, 0.3, 0.5, 0.6, 0.4, 0.6, 0.7, 0.5,
         0.7, 0.8, 0.6, 0.5, 0.6, 0.5, 0.4, 0.5, 0.3, 0.2
     ];
+    in property <float> live-wave-bar: 0.08;
 
     in property <[PeerRow]> peers;
 
@@ -454,7 +455,6 @@ export component DashboardScreen inherits Rectangle {
                                         border-radius: 3px;
                                         background: bar-on ? Theme.wave-on : Theme.wave-off;
 
-                                        animate height { duration: 75ms; easing: ease-out-quad; }
                                         animate background { duration: 140ms; easing: ease-out-quad; }
                                     }
                                 }
@@ -470,12 +470,34 @@ export component DashboardScreen inherits Rectangle {
                                 vertical-alignment: center;
                             }
 
-                            if root.is-host && !root.host-monitored: Text {
+                            if root.is-host && !root.host-monitored && !root.broadcast-muted: HorizontalLayout {
                                 width: 36px;
-                                text: root.broadcast-muted ? "Muted" : "Live";
+                                alignment: space-between;
+
+                                Rectangle {
+                                    width: 6px;
+                                    height: clamp((7.0 + root.live-wave-bar * 25.0) * 1px, 7px, 32px);
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: Theme.wave-on;
+                                }
+
+                                Text {
+                                    text: "Live";
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.is-host && !root.host-monitored && root.broadcast-muted: Text {
+                                width: 36px;
+                                text: "Muted";
                                 font-size: 10px;
                                 font-weight: 600;
-                                color: root.broadcast-muted ? Theme.danger-text : Theme.text-muted;
+                                color: Theme.danger-text;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                             }

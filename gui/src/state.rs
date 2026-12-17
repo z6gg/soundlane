@@ -58,7 +58,7 @@ pub struct Toast {
 }
 
 impl Toast {
-    const DEFAULT_TICKS: u32 = 140;
+    const DEFAULT_TICKS: u32 = 260;
 
     pub fn new(text: impl Into<String>, kind: ToastKind) -> Self {
         Self {
@@ -114,17 +114,16 @@ pub fn short_code_preview(code: &str) -> String {
     format!("{head}…{tail}")
 }
 
-/// Maps a raw linear `AudioLevel` (`0.0..=1.0`) to a perceptually sensitive waveform energy.
-/// Lifts quiet-to-moderate app volumes (25%–60% playback) while gating silence and preserving
-/// beat headroom on loud tracks.
+/// Maps a raw linear `AudioLevel` (`0.0..=1.0`) to a perceptually balanced waveform energy.
+/// Gently lifts moderate listening volumes while gating silence and keeping loud tracks dynamic.
 pub fn shape_audio_energy(raw_level: f32) -> f32 {
-    const NOISE_FLOOR: f32 = 0.004;
+    const NOISE_FLOOR: f32 = 0.008;
     let raw = raw_level.clamp(0.0, 1.0);
     if raw <= NOISE_FLOOR {
         return 0.0;
     }
     let normalized = (raw - NOISE_FLOOR) / (1.0 - NOISE_FLOOR);
-    normalized.powf(0.55).clamp(0.0, 1.0)
+    normalized.powf(0.75).clamp(0.0, 1.0)
 }
 
 fn capitalize_first(s: &str) -> String {
@@ -360,9 +359,13 @@ pub struct GuiState {
 
     // Real sound-reactive waveform state
     pub audio_level: f32,
+    pub audio_stale_ticks: u8,
     pub audio_avg: f32,
-    pub wave_history: [f32; WAVE_BAR_COUNT / 2],
+    pub audio_sustained: f32,
+    pub audio_prev_energy: f32,
+    pub audio_flux: f32,
     pub wave_bars: [f32; WAVE_BAR_COUNT],
+    pub live_wave_bar: f32,
     pub wave_tick: u32,
 
     pub modal: ModalKind,
@@ -444,9 +447,13 @@ impl GuiState {
             switch_selected_idx: -1,
             switch_error: None,
             audio_level: 0.0,
+            audio_stale_ticks: 0,
             audio_avg: 0.0,
-            wave_history: [0.0; WAVE_BAR_COUNT / 2],
+            audio_sustained: 0.0,
+            audio_prev_energy: 0.0,
+            audio_flux: 0.0,
             wave_bars: [0.08; WAVE_BAR_COUNT],
+            live_wave_bar: 0.08,
             wave_tick: 0,
             modal: ModalKind::None,
             toast: None,
@@ -535,9 +542,13 @@ impl GuiState {
         self.peers.clear();
         self.latency = None;
         self.audio_level = 0.0;
+        self.audio_stale_ticks = 0;
         self.audio_avg = 0.0;
-        self.wave_history = [0.0; WAVE_BAR_COUNT / 2];
+        self.audio_sustained = 0.0;
+        self.audio_prev_energy = 0.0;
+        self.audio_flux = 0.0;
         self.wave_bars = [0.08; WAVE_BAR_COUNT];
+        self.live_wave_bar = 0.08;
         self.modal = ModalKind::None;
         self.dirty_peers = true;
         self.dirty_track = true;
@@ -708,7 +719,7 @@ impl GuiState {
             self.set_toast("No code available yet", ToastKind::Warning);
             return Vec::new();
         }
-        self.code_copied_ticks = 65;
+        self.code_copied_ticks = 120;
         vec![Out::CopyClipboard(code)]
     }
 
@@ -717,7 +728,7 @@ impl GuiState {
             self.set_toast("No room code yet", ToastKind::Warning);
             return Vec::new();
         }
-        self.room_code_copied_ticks = 65;
+        self.room_code_copied_ticks = 120;
         self.set_toast(format!("Copied {}", self.room_code), ToastKind::Success);
         vec![Out::CopyClipboard(self.room_code.clone())]
     }
@@ -791,7 +802,7 @@ impl GuiState {
         }
         self.volume = clamped;
         // Debounce config disk write so dragging never blocks the UI thread
-        self.config_save_ticks = 15;
+        self.config_save_ticks = 28;
         let mut outs = Vec::new();
         if self.is_session_active() {
             outs.push(Out::Core(Command::SetVolume(clamped)));
@@ -918,6 +929,9 @@ impl GuiState {
         self.broadcast_muted = next;
         if next {
             self.audio_level = 0.0;
+            self.audio_sustained = 0.0;
+            self.audio_flux = 0.0;
+            self.audio_prev_energy = 0.0;
         }
         vec![Out::Core(Command::SetBroadcastMuted(next))]
     }
@@ -1019,7 +1033,7 @@ impl GuiState {
         vec![Out::RespawnCore]
     }
 
-    /// Runs every ~30ms: updates toast TTL, copied checkmark TTL, and audio-reactive waveform ballistics.
+    /// Runs every ~16ms (~60Hz): updates toast TTL, copied checkmark TTL, and instant waveform ballistics.
     pub fn on_tick(&mut self) -> bool {
         let mut ui_changed = false;
 
@@ -1047,37 +1061,61 @@ impl GuiState {
 
         if self.screen == Screen::Dashboard {
             self.wave_tick = self.wave_tick.wrapping_add(1);
-            let t = self.wave_tick as f32 * 0.22;
-            let energy = shape_audio_energy(self.audio_level);
-            // Adaptive moving baseline so kick/snare transients punch cleanly even on loud tracks
-            self.audio_avg += (energy - self.audio_avg) * 0.08;
-            let transient = (energy - self.audio_avg).max(0.0);
-            let pulse = (energy * 0.68 + transient * 2.4).clamp(0.0, 1.0);
+            let t = self.wave_tick as f32 * 0.14;
 
-            // Smooth decay in case audio pauses/stops
-            self.audio_level *= 0.82;
-
-            // Ripple real audio pulses outward from the center bars
-            for k in (1..self.wave_history.len()).rev() {
-                self.wave_history[k] = self.wave_history[k - 1];
+            self.audio_stale_ticks = self.audio_stale_ticks.saturating_add(1);
+            if self.audio_stale_ticks > 4 {
+                // Smooth decay only once audio actually pauses/stops (~64ms without a fresh sample)
+                self.audio_level *= 0.84;
             }
-            self.wave_history[0] = pulse;
 
-            let half = WAVE_BAR_COUNT / 2;
+            let energy = shape_audio_energy(self.audio_level);
+            // Continuous body responds to vocals, melodies, synths, and steady sound (not just kicks)
+            self.audio_sustained += (energy - self.audio_sustained) * 0.55;
+            // Adaptive baseline for percussive accents without starving non-beat content
+            self.audio_avg += (energy - self.audio_avg) * 0.06;
+            let punch = ((energy - self.audio_avg).max(0.0) * 1.45).clamp(0.0, 1.0);
+            let flux = self.audio_flux;
+            self.audio_flux *= 0.84;
+
+            let calc_target = |idx: usize| -> f32 {
+                if energy < 0.01 && self.audio_sustained < 0.01 {
+                    return 0.08;
+                }
+                let pos = idx as f32 / WAVE_BAR_COUNT as f32;
+                let dist = (pos - 0.5).abs() * 2.0;
+                let arch = 1.0 - dist * 0.28;
+
+                // Blend sustained body, rapid modulation (flux), and percussive punch differently across bars
+                let bass_w = (1.0 - dist).clamp(0.0, 1.0);
+                let mid_w = (1.0 - (dist - 0.45).abs() * 2.0).clamp(0.0, 1.0);
+                let detail_w = dist.clamp(0.0, 1.0);
+
+                let body = self.audio_sustained * (0.58 + 0.16 * mid_w) + energy * 0.22;
+                let detail = flux * (0.28 + 0.34 * detail_w);
+                let beat = punch * (0.20 + 0.32 * bass_w);
+                let combined = (body + detail + beat).clamp(0.0, 1.0);
+
+                let harmonic = 0.82
+                    + 0.12 * (t * 1.3 + idx as f32 * 0.85).sin()
+                    + 0.06 * (t * 2.7 - idx as f32 * 1.45).cos();
+                (0.08 + combined * 0.90 * arch * harmonic).clamp(0.08, 1.0)
+            };
+
             for (i, bar) in self.wave_bars.iter_mut().enumerate() {
-                let dist = if i < half { half - 1 - i } else { i - half };
-                let hist = self.wave_history[dist.min(self.wave_history.len() - 1)];
-                let taper = 1.0 - (dist as f32 / half as f32) * 0.34;
-                let micro = 0.90 + 0.10 * (t + i as f32 * 0.9).sin();
-                let target = if hist < 0.015 {
-                    0.08
-                } else {
-                    (0.10 + hist * 0.90 * taper * micro).clamp(0.08, 1.0)
-                };
-                // Snappy beat attack, smooth studio release
-                let alpha = if target > *bar { 0.62 } else { 0.22 };
+                let target = calc_target(i);
+                // Instant attack, smooth studio release at 60Hz
+                let alpha = if target > *bar { 0.90 } else { 0.24 };
                 *bar += (target - *bar) * alpha;
             }
+
+            let live_target = calc_target(WAVE_BAR_COUNT);
+            let live_alpha = if live_target > self.live_wave_bar {
+                0.90
+            } else {
+                0.24
+            };
+            self.live_wave_bar += (live_target - self.live_wave_bar) * live_alpha;
         }
 
         ui_changed
@@ -1118,7 +1156,7 @@ impl GuiState {
                     self.set_toast("Room locked — new joins paused", ToastKind::Warning);
                     Vec::new()
                 } else if changed {
-                    self.room_code_copied_ticks = 65;
+                    self.room_code_copied_ticks = 120;
                     self.set_toast(format!("Room code {code} copied"), ToastKind::Success);
                     vec![Out::CopyClipboard(code)]
                 } else {
@@ -1131,13 +1169,13 @@ impl GuiState {
                 self.invite_stun = stun;
                 self.host_answer_input.clear();
                 self.exchange_error = None;
-                self.code_copied_ticks = 65;
+                self.code_copied_ticks = 120;
                 vec![Out::CopyClipboard(code)]
             }
             Event::AnswerReady { code } => {
                 self.answer_code = code.clone();
                 self.exchange_error = None;
-                self.code_copied_ticks = 65;
+                self.code_copied_ticks = 120;
                 if self.screen == Screen::Starting {
                     self.screen = Screen::ExchangeGuest;
                 }
@@ -1197,7 +1235,13 @@ impl GuiState {
                 Vec::new()
             }
             Event::AudioLevel(level) => {
-                self.audio_level = level.clamp(0.0, 1.0);
+                let clamped = level.clamp(0.0, 1.0);
+                let next_energy = shape_audio_energy(clamped);
+                let delta = (next_energy - self.audio_prev_energy).abs();
+                self.audio_prev_energy = next_energy;
+                self.audio_flux = self.audio_flux.max((delta * 3.0).clamp(0.0, 1.0));
+                self.audio_level = clamped;
+                self.audio_stale_ticks = 0;
                 Vec::new()
             }
             Event::NowPlaying(track) => {
@@ -1224,6 +1268,9 @@ impl GuiState {
                 self.broadcast_muted = muted;
                 if muted {
                     self.audio_level = 0.0;
+                    self.audio_sustained = 0.0;
+                    self.audio_flux = 0.0;
+                    self.audio_prev_energy = 0.0;
                 }
                 self.set_toast(
                     if muted {
@@ -2033,34 +2080,50 @@ mod tests {
     }
 
     #[test]
-    fn waveform_sensitivity_lifts_low_volume_while_gating_silence() {
+    fn waveform_sensitivity_is_balanced_instant_and_reacts_beyond_beats() {
         assert_eq!(shape_audio_energy(0.0), 0.0);
-        assert_eq!(shape_audio_energy(0.003), 0.0);
+        assert_eq!(shape_audio_energy(0.006), 0.0);
 
-        // Low-to-moderate volume (e.g. 30%-40% app volume) is perceptually lifted well above raw linear
+        // Moderate sensitivity: gently above raw linear at low volume without over-saturating
         let low = shape_audio_energy(0.08);
         assert!(
-            low > 0.20 && low < 0.35,
-            "expected lifted low energy, got {low}"
+            low > 0.11 && low < 0.20,
+            "expected balanced low energy, got {low}"
         );
 
-        // Loud audio stays below 1.0 until near peak so beat transients retain headroom
+        // Loud audio retains dynamic headroom for peaks
         let loud = shape_audio_energy(0.60);
         assert!(
-            loud > 0.70 && loud < 0.85,
+            loud > 0.62 && loud < 0.76,
             "expected headroom at 0.60, got {loud}"
         );
 
-        // End-to-end bar deflection at low listening volume (0.08)
+        // Instant reaction on tick 1 across BOTH center, outer bars, and the Live waveform blob
         let mut s = make_state();
-        s.role = Some(Role::Guest);
+        s.role = Some(Role::Host);
         s.screen = Screen::Dashboard;
-        let idle = s.wave_bars[WAVE_BAR_COUNT / 2];
-        s.on_core_event(Event::AudioLevel(0.08));
+        let idle = s.wave_bars[0];
+        s.on_core_event(Event::AudioLevel(0.25));
         s.on_tick();
         assert!(
-            s.wave_bars[WAVE_BAR_COUNT / 2] > idle + 0.12,
-            "expected visible bar deflection at 0.08 audio level, got {}",
+            s.wave_bars[0] > idle + 0.08,
+            "outer bar should react on first tick without ripple lag, got {}",
+            s.wave_bars[0]
+        );
+        assert!(
+            s.live_wave_bar > idle + 0.08,
+            "live waveform blob should react on first tick, got {}",
+            s.live_wave_bar
+        );
+
+        // Steady sustained audio (no kick transient) still drives visible movement
+        for _ in 0..25 {
+            s.on_core_event(Event::AudioLevel(0.22));
+            s.on_tick();
+        }
+        assert!(
+            s.wave_bars[WAVE_BAR_COUNT / 2] > 0.22,
+            "steady non-beat audio should stay visibly active, got {}",
             s.wave_bars[WAVE_BAR_COUNT / 2]
         );
     }
