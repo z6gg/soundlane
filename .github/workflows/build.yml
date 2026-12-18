@@ -47,7 +47,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Format check (gui)
-        run: cargo fmt -p soundlane-gui -- --check
+        run: cargo fmt -p soundlane -- --check
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -69,16 +69,16 @@ jobs:
           else
             V="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
           fi
-          echo "building soundlane-gui $V (windows)"
-          SOUNDLANE_VERSION="$V" cargo build --release -p soundlane-gui
-          cp "target/release/soundlane-gui.exe" "soundlane-gui-windows-x64.exe"
+          echo "building soundlane $V (windows)"
+          SOUNDLANE_VERSION="$V" cargo build --release -p soundlane
+          cp "target/release/soundlane.exe" "soundlane-windows-x64.exe"
 
       - name: Upload Windows GUI artifact
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: soundlane-gui-windows-x64.exe
-          path: soundlane-gui-windows-x64.exe
+          name: soundlane-windows-x64.exe
+          path: soundlane-windows-x64.exe
 
   build-linux:
     name: Linux (gui test, lint, build)
@@ -103,10 +103,10 @@ jobs:
             libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libegl1-mesa-dev
 
       - name: Clippy (gui)
-        run: cargo clippy -p soundlane-gui --all-targets --no-deps -- -D warnings
+        run: cargo clippy -p soundlane --all-targets --no-deps -- -D warnings
 
       - name: Test (gui)
-        run: cargo test -p soundlane-gui
+        run: cargo test -p soundlane
 
       - name: Build release binary (gui)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -116,16 +116,16 @@ jobs:
           else
             V="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
           fi
-          echo "building soundlane-gui $V (linux)"
-          SOUNDLANE_VERSION="$V" cargo build --release -p soundlane-gui
-          cp "target/release/soundlane-gui" "soundlane-gui-linux-x64"
+          echo "building soundlane $V (linux)"
+          SOUNDLANE_VERSION="$V" cargo build --release -p soundlane
+          cp "target/release/soundlane" "soundlane-linux-x64"
 
       - name: Upload Linux GUI artifact
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: soundlane-gui-linux-x64
-          path: soundlane-gui-linux-x64
+          name: soundlane-linux-x64
+          path: soundlane-linux-x64
 
   release:
     # Pushing any v* tag creates or updates its permanent numbered GitHub Release (never deleting older releases).
@@ -150,6 +150,9 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd dist
+          # old names too, so installs from v0.1.5 and earlier can still self-update
+          cp soundlane-windows-x64.exe soundlane-gui-windows-x64.exe
+          cp soundlane-linux-x64 soundlane-gui-linux-x64
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 

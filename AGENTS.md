@@ -73,5 +73,5 @@ polled from a Slint timer or a blocking thread.
 When you change `core/`, add or extend a test there; frontends rely on it staying stable.
 
 ## Build
-`cargo build --release -p soundlane-gui` -> `target/release/soundlane-gui(.exe)`.
+`cargo build --release -p soundlane` -> `target/release/soundlane(.exe)`.
 Needs a C toolchain + CMake (libopus is built from source).

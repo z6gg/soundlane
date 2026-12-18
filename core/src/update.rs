@@ -58,8 +58,8 @@ pub struct GithubAsset {
 /// Binary asset name published on GitHub Releases for the current OS & architecture.
 pub fn current_platform_asset() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => Some("soundlane-gui-windows-x64.exe"),
-        ("linux", "x86_64") => Some("soundlane-gui-linux-x64"),
+        ("windows", "x86_64") => Some("soundlane-windows-x64.exe"),
+        ("linux", "x86_64") => Some("soundlane-linux-x64"),
         _ => None,
     }
 }
@@ -495,15 +495,15 @@ mod tests {
     fn parses_sha256sums_manifest() {
         let manifest = "\
 # comment
-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  soundlane-gui-windows-x64.exe
-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *soundlane-gui-linux-x64
+0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  soundlane-windows-x64.exe
+fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *soundlane-linux-x64
 ";
         assert_eq!(
-            parse_sha256sums(manifest, "soundlane-gui-windows-x64.exe").as_deref(),
+            parse_sha256sums(manifest, "soundlane-windows-x64.exe").as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(
-            parse_sha256sums(manifest, "soundlane-gui-linux-x64").as_deref(),
+            parse_sha256sums(manifest, "soundlane-linux-x64").as_deref(),
             Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
         );
         assert_eq!(parse_sha256sums(manifest, "other.exe"), None);
@@ -511,10 +511,10 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *soundlane-gui-
 
     #[test]
     fn validates_executable_magic_bytes() {
-        assert!(validate_binary_magic("soundlane-gui-windows-x64.exe", b"MZ\x90\x00").is_ok());
-        assert!(validate_binary_magic("soundlane-gui-windows-x64.exe", b"<html>").is_err());
-        assert!(validate_binary_magic("soundlane-gui-linux-x64", b"\x7fELF").is_ok());
-        assert!(validate_binary_magic("soundlane-gui-linux-x64", b"<html>").is_err());
+        assert!(validate_binary_magic("soundlane-windows-x64.exe", b"MZ\x90\x00").is_ok());
+        assert!(validate_binary_magic("soundlane-windows-x64.exe", b"<html>").is_err());
+        assert!(validate_binary_magic("soundlane-linux-x64", b"\x7fELF").is_ok());
+        assert!(validate_binary_magic("soundlane-linux-x64", b"<html>").is_err());
     }
 
     #[tokio::test]
@@ -522,7 +522,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *soundlane-gui-
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         use tokio::net::TcpListener;
 
-        let asset_name = "soundlane-gui-windows-x64.exe";
+        let asset_name = "soundlane-windows-x64.exe";
         let mut fake_binary = b"MZ\x90\x00".to_vec();
         fake_binary.extend(vec![0x42u8; 4096]);
         let expected_sha = hex::encode(Sha256::digest(&fake_binary));
@@ -579,7 +579,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *soundlane-gui-
                             .to_string()
                             .into_bytes(),
                         ),
-                        "/download/soundlane-gui-windows-x64.exe" => ("application/octet-stream", bin),
+                        "/download/soundlane-windows-x64.exe" => ("application/octet-stream", bin),
                         "/download/SHA256SUMS.txt" => ("text/plain", sums.into_bytes()),
                         _ => ("text/plain", b"not found".to_vec()),
                     };

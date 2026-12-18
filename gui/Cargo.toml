@@ -1,10 +1,10 @@
 [package]
-name = "soundlane-gui"
+name = "soundlane"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "soundlane-gui"
+name = "soundlane"
 path = "src/main.rs"
 
 [dependencies]
