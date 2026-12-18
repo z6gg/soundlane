@@ -1,0 +1,27 @@
+# Maintainer: z6gg
+# pkgver and checksums are set by .github/workflows/aur.yml on each release
+pkgname=soundlane-bin
+pkgver=0.1.6
+pkgrel=1
+pkgdesc="Serverless peer-to-peer shared listening (desktop app)"
+arch=('x86_64')
+url="https://github.com/z6gg/soundlane"
+license=('LicenseRef-SoundLane')
+depends=('glibc' 'gcc-libs' 'alsa-lib' 'fontconfig' 'libxkbcommon' 'wayland' 'libx11' 'libglvnd')
+optdepends=('libpulse: pactl and parec for per-app capture (PulseAudio or pipewire-pulse)'
+            'playerctl: media controls and Now Playing')
+provides=('soundlane')
+conflicts=('soundlane')
+options=('!strip' '!debug')
+source=("soundlane-$pkgver::$url/releases/download/v$pkgver/soundlane-linux-x64"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/z6gg/soundlane/v$pkgver/LICENSE"
+        "icon-$pkgver.png::https://raw.githubusercontent.com/z6gg/soundlane/v$pkgver/gui/ui/assets/icon.png"
+        "soundlane.desktop")
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')  # filled in by CI (updpkgsums)
+
+package() {
+  install -Dm755 "soundlane-$pkgver" "$pkgdir/usr/bin/soundlane"
+  install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "icon-$pkgver.png" "$pkgdir/usr/share/pixmaps/soundlane.png"
+  install -Dm644 soundlane.desktop "$pkgdir/usr/share/applications/soundlane.desktop"
+}
