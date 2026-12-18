@@ -9,7 +9,12 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ## [Unreleased]
 
+---
+
+## [v0.1.6] — 2026-12-19
+
 ### Changed
+- **Core — Self-update (`core/src/update.rs`):** Linux builds installed under `/usr` (e.g. the AUR `soundlane-bin` package) no longer self-update; the package manager handles updates.
 - **Naming:** The desktop GUI is now the default `soundlane` package and binary (was `soundlane-gui`). Release assets are now `soundlane-windows-x64.exe` and `soundlane-linux-x64`. CI still publishes copies under the old `soundlane-gui-*` names so older installs can still self-update.
 
 ---

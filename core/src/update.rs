@@ -219,6 +219,10 @@ pub async fn check_for_updates() -> Result<UpdateStatus> {
     let Some(asset_name) = current_platform_asset() else {
         return Ok(UpdateStatus::UpToDate { current_version: crate::VERSION.to_string() });
     };
+    // binaries under /usr belong to a package manager (AUR, etc.), so let it do the updating
+    if cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|p| p.starts_with("/usr")) {
+        return Ok(UpdateStatus::UpToDate { current_version: crate::VERSION.to_string() });
+    }
     let repo = std::env::var("SOUNDLANE_UPDATE_REPO")
         .ok()
         .filter(|s| !s.trim().is_empty())
