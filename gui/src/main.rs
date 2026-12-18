@@ -19,7 +19,7 @@ slint::include_modules!();
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "soundlane-gui",
+    name = "soundlane",
     version = VERSION,
     about = "Serverless P2P shared listening — Slint desktop GUI"
 )]

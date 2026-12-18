@@ -9,6 +9,9 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ## [Unreleased]
 
+### Changed
+- **Naming:** The desktop GUI is now the default `soundlane` package and binary (was `soundlane-gui`). Release assets are now `soundlane-windows-x64.exe` and `soundlane-linux-x64`. CI still publishes copies under the old `soundlane-gui-*` names so older installs can still self-update.
+
 ---
 
 ## [v0.1.5] — 2026-12-17

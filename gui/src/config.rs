@@ -107,7 +107,7 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir()
-            .join(format!("soundlane-gui-test-{tag}-{nanos}"))
+            .join(format!("soundlane-test-{tag}-{nanos}"))
             .join("gui.json")
     }
 

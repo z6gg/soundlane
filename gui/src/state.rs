@@ -2448,7 +2448,7 @@ mod tests {
         UpdateInfo {
             current_version: "0.1.0".into(),
             latest_version: "v0.2.0".into(),
-            asset_name: "soundlane-gui-windows-x64.exe".into(),
+            asset_name: "soundlane-windows-x64.exe".into(),
             download_url: "https://example.invalid/bin".into(),
             checksum_url: None,
             release_url: "https://example.invalid/rel".into(),

@@ -5650,6 +5650,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "soundlane"
+version = "0.1.5"
+dependencies = [
+ "arboard",
+ "clap",
+ "image",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "soundlane-core",
+ "winresource",
+]
+
+[[package]]
 name = "soundlane-core"
 version = "0.1.5"
 dependencies = [
@@ -5676,21 +5691,6 @@ dependencies = [
  "webrtc",
  "windows 0.62.2",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "soundlane-gui"
-version = "0.1.5"
-dependencies = [
- "arboard",
- "clap",
- "image",
- "serde",
- "serde_json",
- "slint",
- "slint-build",
- "soundlane-core",
- "winresource",
 ]
 
 [[package]]

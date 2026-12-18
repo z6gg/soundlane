@@ -9,7 +9,7 @@ SoundLane is organized as a Rust workspace with two crates:
 ```text
 soundlane/
 ├─ core/   soundlane-core — WebRTC, encrypted signalling, audio capture, Opus, sync, media metadata, self-update
-└─ gui/    soundlane-gui  — Cross-platform desktop app built with Slint (Windows & Linux)
+└─ gui/    soundlane  — Cross-platform desktop app built with Slint (Windows & Linux)
 ```
 
 Please keep these boundaries in mind when making changes:
@@ -41,7 +41,7 @@ cargo test --workspace -- --test-threads=1
 cargo clippy --workspace --all-targets --no-deps -- -D warnings
 
 # GUI formatting check
-cargo fmt -p soundlane-gui -- --check
+cargo fmt -p soundlane -- --check
 ```
 
 > Note: End-to-end WebRTC tests in `core/src/e2e.rs` use a synthetic sine-wave audio source (no sound card required) and require a non-loopback network interface.

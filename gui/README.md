@@ -25,10 +25,10 @@ SoundLane GUI is a compact vertical listening-room companion (`420×660`) built 
 
 ```bash
 # Release binary
-cargo build --release -p soundlane-gui
+cargo build --release -p soundlane
 
 # Run in dev mode
-cargo run -p soundlane-gui
+cargo run -p soundlane
 ```
 
 ## CLI Flags
@@ -51,7 +51,7 @@ Display name and volume are stored locally as JSON:
 ## Testing & Linting
 
 ```bash
-cargo test -p soundlane-gui
-cargo fmt -p soundlane-gui -- --check
-cargo clippy -p soundlane-gui --all-targets --no-deps -- -D warnings
+cargo test -p soundlane
+cargo fmt -p soundlane -- --check
+cargo clippy -p soundlane --all-targets --no-deps -- -D warnings
 ```

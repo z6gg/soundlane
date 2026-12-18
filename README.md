@@ -52,8 +52,8 @@ Most listening-party tools force everyone onto the same streaming subscription, 
 
 Grab the latest automatic build for **Windows (`x64`)** or **Linux (`x64`)** from the [Releases](https://github.com/z6gg/soundlane/releases) page:
 
-- **Windows GUI:** `soundlane-gui-windows-x64.exe`
-- **Linux GUI:** `soundlane-gui-linux-x64`
+- **Windows GUI:** `soundlane-windows-x64.exe`
+- **Linux GUI:** `soundlane-linux-x64`
 
 > **Linux runtime requirements:** Ensure `pactl` and `parec` (PulseAudio or `pipewire-pulse`) are installed for per-app capture, and optionally `playerctl` for media controls & Now Playing metadata.
 
@@ -72,7 +72,7 @@ Grab the latest automatic build for **Windows (`x64`)** or **Linux (`x64`)** fro
 
 #### Run the Desktop App
 ```bash
-cargo run --release -p soundlane-gui
+cargo run --release -p soundlane
 ```
 
 ---
@@ -85,7 +85,7 @@ SoundLane strictly separates networking and audio from UI frontends:
 soundlane/
 ├─ core/    soundlane-core — WebRTC, encrypted signalling, WASAPI/PipeWire capture,
 │           Opus codec, clock-synced playout, SMTC/MPRIS Now Playing, permissions, handoff, self-update
-└─ gui/     soundlane-gui  — Cross-platform Slint desktop app (Windows & Linux)
+└─ gui/     soundlane  — Cross-platform Slint desktop app (Windows & Linux)
 ```
 
 Frontends never depend on `webrtc`, `cpal`, `opus`, or `wasapi` — they communicate exclusively with `soundlane-core` over typed `Command` / `Event` channels (`CoreHandle`).
@@ -98,7 +98,7 @@ cargo test --workspace -- --test-threads=1
 
 # Strict lint & formatting checks
 cargo clippy --workspace --all-targets --no-deps -- -D warnings
-cargo fmt -p soundlane-gui -- --check
+cargo fmt -p soundlane -- --check
 ```
 
 ---
