@@ -150,9 +150,6 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd dist
-          # old names too, so installs from v0.1.5 and earlier can still self-update
-          cp soundlane-windows-x64.exe soundlane-gui-windows-x64.exe
-          cp soundlane-linux-x64 soundlane-gui-linux-x64
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
