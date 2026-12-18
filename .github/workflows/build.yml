@@ -189,3 +189,8 @@ jobs:
           else
             gh release create "$TAG" dist/* --latest --title "$TAG" --notes-file release_notes.md
           fi
+
+  aur:
+    needs: release
+    uses: ./.github/workflows/aur.yml
+    secrets: inherit

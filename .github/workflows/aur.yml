@@ -1,0 +1,34 @@
+name: aur
+
+# publishes aur/PKGBUILD as soundlane-bin for the latest GitHub release
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set pkgver from latest release
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
+          v="${v#v}"
+          sed -i "s/^pkgver=.*/pkgver=$v/" aur/PKGBUILD
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: soundlane-bin
+          pkgbuild: aur/PKGBUILD
+          assets: aur/soundlane.desktop
+          updpkgsums: true
+          test: true
+          commit_username: z6gg
+          commit_email: z6gg@users.noreply.github.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ steps.ver.outputs.v }}

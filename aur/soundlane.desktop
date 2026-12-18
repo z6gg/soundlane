@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SoundLane
+Comment=Serverless peer-to-peer shared listening
+Exec=soundlane
+Icon=soundlane
+Categories=AudioVideo;Audio;Network;
+Terminal=false
