@@ -51,4 +51,4 @@ cargo fmt -p soundlane -- --check
 1. Fork the repository and create a short-lived feature or fix branch from `main`.
 2. Keep changes focused and add or extend tests in `core/` or `gui/` where appropriate.
 3. Run the verification commands above before opening your PR.
-4. Note that SoundLane is source-available (**All Rights Reserved** — see [LICENSE](LICENSE)); by opening a pull request, you agree to grant the maintainer rights to include your contribution in SoundLane.
+4. Note that SoundLane is licensed under the GNU GPL v3 or later (see [LICENSE](LICENSE)); by opening a pull request, you agree to license your contribution under the same terms.

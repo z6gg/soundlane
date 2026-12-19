@@ -9,6 +9,9 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ## [Unreleased]
 
+- **Licensing (`LICENSE`, `README.md`, `CONTRIBUTING.md`, `aur/PKGBUILD`):**
+  - Switched from All Rights Reserved (source-available) to **GNU GPL v3 or later**.
+
 ---
 
 ## [v0.1.8] — 2026-12-19

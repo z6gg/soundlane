@@ -6,7 +6,7 @@
   <a href="https://github.com/z6gg/soundlane/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/z6gg/soundlane/build.yml?branch=main&style=for-the-badge&label=CI&color=CCFF00&labelColor=141416" alt="CI Status" /></a>
   <a href="https://github.com/z6gg/soundlane/releases"><img src="https://img.shields.io/github/v/release/z6gg/soundlane?style=for-the-badge&color=25252A&labelColor=141416" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-25252A?style=for-the-badge&labelColor=141416" alt="Platforms: Windows and Linux" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-25252A?style=for-the-badge&labelColor=141416" alt="All Rights Reserved License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-25252A?style=for-the-badge&labelColor=141416" alt="GPLv3 License" /></a>
 </p>
 
 <p align="center">
@@ -108,4 +108,4 @@ cargo fmt -p soundlane -- --check
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules and local dev setup.
 - See [SECURITY.md](SECURITY.md) for SoundLane's encryption model and vulnerability reporting.
 - See [CHANGELOG.md](CHANGELOG.md) for a full history of changes.
-- Copyright © 2026 **z6gg** — **All Rights Reserved** ([LICENSE](LICENSE)). Source-available for personal, non-commercial use only; republishing, redistribution, and commercial use or sale are prohibited.
+- Copyright © 2026 **z6gg** — licensed under the **GNU GPL v3** or later ([LICENSE](LICENSE)).

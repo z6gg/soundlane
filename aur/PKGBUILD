@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Serverless peer-to-peer shared listening (desktop app)"
 arch=('x86_64')
 url="https://github.com/z6gg/soundlane"
-license=('LicenseRef-SoundLane')
+license=('GPL-3.0-or-later')
 depends=('glibc' 'gcc-libs' 'alsa-lib' 'fontconfig' 'libxkbcommon' 'wayland' 'libx11' 'libglvnd')
 optdepends=('libpulse: pactl and parec for per-app capture (PulseAudio or pipewire-pulse)'
             'playerctl: media controls and Now Playing')
