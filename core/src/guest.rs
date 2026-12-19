@@ -50,6 +50,7 @@ pub struct Guest {
     next: Mutex<Option<Arc<Guest>>>,
     can_media: AtomicBool,
     roster: Mutex<Vec<PeerInfo>>,
+    track: Mutex<Option<TrackInfo>>,
     out: Mutex<Option<StreamHandle>>,
     started: AtomicBool,
     cancel: CancellationToken,
@@ -82,6 +83,7 @@ impl Guest {
             next: Mutex::new(None),
             can_media: AtomicBool::new(false),
             roster: Mutex::new(Vec::new()),
+            track: Mutex::new(None),
             out: Mutex::new(None),
             started: AtomicBool::new(false),
             cancel: CancellationToken::new(),
@@ -360,6 +362,14 @@ impl Guest {
             }
         });
         self.ev.emit(Event::Connected { app: self.app() });
+        let roster = self.roster.lock().clone();
+        if !roster.is_empty() {
+            self.ev.emit(Event::Peers(roster));
+        }
+        let track = self.track.lock().clone();
+        if let Some(tr) = track {
+            self.ev.emit(Event::NowPlaying(Some(tr)));
+        }
     }
 
     pub fn latency(&self) -> LatencyInfo {
@@ -407,6 +417,10 @@ impl Guest {
                 self.ev.emit(Event::Info("host ended the session".into()));
                 self.mark_done("host ended the session".into());
             }
+            "kicked" => {
+                self.ev.emit(Event::Info("removed by host".into()));
+                self.mark_done("removed by host".into());
+            }
             "relay" => {
                 let Some(msg) = o.get("msg").filter(|m| m.is_object()) else { return };
                 match msg.get("k").and_then(|v| v.as_str()) {
@@ -451,7 +465,9 @@ impl Guest {
                 });
             }
             "track" => {
-                self.ev.emit(Event::NowPlaying(parse_track_msg(&o)));
+                let track = parse_track_msg(&o);
+                *self.track.lock() = track.clone();
+                self.ev.emit(Event::NowPlaying(track));
             }
             "app" => {
                 if let Some(app) = o.get("app").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {

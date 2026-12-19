@@ -621,9 +621,19 @@ impl Host {
             Command::Kick(id) => {
                 let p = self.peers.lock().remove(&id);
                 if let Some(p) = p {
-                    let _ = p.pc.close().await;
-                    self.ev.emit(Event::Info(format!("kicked {}", p.name())));
+                    let name = p.name();
+                    send_text(&p.ctl, simple("kicked")).await;
+                    self.ev.emit(Event::PeerLeft {
+                        id: p.id,
+                        name: name.clone(),
+                        reason: "kicked".into(),
+                    });
+                    self.ev.emit(Event::Info(format!("kicked {name}")));
                     self.broadcast_peers().await;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let _ = p.pc.close().await;
+                    });
                 }
             }
             Command::Allow { peer, permission } => self.set_perm(peer, permission, true).await,

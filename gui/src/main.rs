@@ -292,16 +292,21 @@ impl AppRuntime {
             s.dirty_apps = false;
         }
         if s.dirty_peers {
-            let items: Vec<PeerRow> = s
-                .peers
-                .iter()
-                .map(|p| PeerRow {
-                    id: p.id as i32,
-                    name: p.name.clone().into(),
-                    state: p.state.clone().into(),
-                    can_media: p.can_media,
-                })
-                .collect();
+            let mut items: Vec<PeerRow> = Vec::with_capacity(s.peers.len() + 1);
+            if s.is_host() {
+                items.push(PeerRow {
+                    id: 0,
+                    name: s.effective_name().into(),
+                    state: "host".into(),
+                    can_media: true,
+                });
+            }
+            items.extend(s.peers.iter().map(|p| PeerRow {
+                id: p.id as i32,
+                name: p.name.clone().into(),
+                state: p.state.clone().into(),
+                can_media: p.can_media,
+            }));
             self.peers_model.set_vec(items);
             s.dirty_peers = false;
         }

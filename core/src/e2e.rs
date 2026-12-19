@@ -344,21 +344,6 @@ fn room_code_multi_guest_join_and_audio() {
     let (bob, bob_id) = join_by_room_code(&host, &ntfy.url, &code, "bob");
     assert_eq!(bob_id, 2);
 
-    // Audio flows to both guests
-    wait_for(&alice, 20, |e| {
-        matches!(e, Event::Latency(l) if l.frames > 20 && l.rtt_ms.is_some()).then_some(())
-    });
-    wait_for(&bob, 20, |e| {
-        matches!(e, Event::Latency(l) if l.frames > 20 && l.rtt_ms.is_some()).then_some(())
-    });
-
-    // Both guests are registered on the host (host's ListPeers returns guests only, no id 0)
-    host.send(Command::ListPeers);
-    wait_for(&host, 10, |e| match e {
-        Event::Peers(p) if p.len() == 2 && p.iter().all(|m| m.id != 0) => Some(()),
-        _ => None,
-    });
-
     // Guests receive the full room roster (host as id 0 + alice + bob)
     let has_full_roster = |p: &[PeerInfo], alice_media: bool| {
         p.len() == 3
@@ -375,13 +360,32 @@ fn room_code_multi_guest_join_and_audio() {
             && p[2].state == "connected"
             && !p[2].can_media
     };
-    alice.send(Command::ListPeers);
-    wait_for(&alice, 10, |e| match e {
+
+    // Last-joined guest receives the full roster right after Event::Connected
+    // without requesting ListPeers or waiting for another guest to join.
+    wait_for(&bob, 10, |e| match e {
         Event::Peers(p) if has_full_roster(p, false) => Some(()),
         _ => None,
     });
-    bob.send(Command::ListPeers);
-    wait_for(&bob, 10, |e| match e {
+
+    // Audio flows to both guests
+    wait_for(&alice, 20, |e| {
+        matches!(e, Event::Latency(l) if l.frames > 20 && l.rtt_ms.is_some()).then_some(())
+    });
+    wait_for(&bob, 20, |e| {
+        matches!(e, Event::Latency(l) if l.frames > 20 && l.rtt_ms.is_some()).then_some(())
+    });
+
+    // Both guests are registered on the host (host's ListPeers returns guests only, no id 0)
+    host.send(Command::ListPeers);
+    wait_for(&host, 10, |e| match e {
+        Event::Peers(p) if p.len() == 2 && p.iter().all(|m| m.id != 0) => Some(()),
+        _ => None,
+    });
+
+    // Cached ListPeers on guest also returns the full roster
+    alice.send(Command::ListPeers);
+    wait_for(&alice, 10, |e| match e {
         Event::Peers(p) if has_full_roster(p, false) => Some(()),
         _ => None,
     });
@@ -393,8 +397,17 @@ fn room_code_multi_guest_join_and_audio() {
         _ => None,
     });
 
-    // Kicking/leaving broadcasts updated roster to remaining guests
+    // Kicking immediately emits PeerLeft on host, updates remaining guests' roster,
+    // and ends the kicked guest with "removed by host".
     host.send(Command::Kick(bob_id));
+    wait_for(&host, 10, |e| match e {
+        Event::PeerLeft { id, name, reason }
+            if *id == bob_id && name == "bob" && reason == "kicked" =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
     wait_for(&alice, 10, |e| match e {
         Event::Peers(p)
             if p.len() == 2
@@ -408,8 +421,10 @@ fn room_code_multi_guest_join_and_audio() {
         }
         _ => None,
     });
-    bob.send(Command::Quit);
-    wait_for(&bob, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
+    wait_for(&bob, 10, |e| match e {
+        Event::Ended { reason } if reason == "removed by host" => Some(()),
+        _ => None,
+    });
 
     host.send(Command::Quit);
     wait_for(&alice, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));

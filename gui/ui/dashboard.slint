@@ -557,13 +557,14 @@ export component DashboardScreen inherits Rectangle {
                                         property <bool> bar-on: (!root.is-host || root.host-monitored)
                                             ? (root.volume > idx * 5)
                                             : !root.broadcast-muted;
+                                        property <bool> is-broadcast-muted: root.is-host && !root.host-monitored && root.broadcast-muted;
                                         width: 6px;
-                                        height: bar-on
-                                            ? clamp((7.0 + amp * 25.0) * 1px, 7px, 32px)
-                                            : clamp((6.0 + amp * 5.0) * 1px, 6px, 11px);
+                                        height: self.is-broadcast-muted
+                                            ? clamp((6.0 + amp * 5.0) * 1px, 6px, 11px)
+                                            : clamp((7.0 + amp * 25.0) * 1px, 7px, 32px);
                                         y: (parent.height - self.height) / 2;
                                         border-radius: 3px;
-                                        background: bar-on
+                                        background: self.bar-on
                                             ? (root.connection-lost ? Theme.drop-accent : Theme.wave-on)
                                             : Theme.wave-off;
 
@@ -896,15 +897,15 @@ export component DashboardScreen inherits Rectangle {
                     HorizontalLayout {
                         alignment: space-between;
                         Text {
-                            text: root.is-host
-                                ? (root.peers.length > 0 ? "Listeners (" + root.peers.length + ")" : "Listeners")
-                                : (!root.connection-lost && root.peers.length > 0 ? "Room (" + root.peers.length + ")" : "Room");
+                            text: !root.connection-lost && root.peers.length > 0
+                                ? "Room (" + root.peers.length + ")"
+                                : "Room";
                             font-size: 12px;
                             font-weight: 600;
                             color: Theme.text-primary;
                             vertical-alignment: center;
                         }
-                        if root.is-host && root.peers.length > 0: Text {
+                        if root.is-host && root.peers.length > 1: Text {
                             text: root.show-media-controls ? "Media · Host" : "Host";
                             font-size: 10px;
                             font-weight: 600;
@@ -997,7 +998,7 @@ export component DashboardScreen inherits Rectangle {
                                 alignment: start;
 
                                 for peer in root.peers: peer-row := Rectangle {
-                                    property <bool> is-host-member: !root.is-host && (peer.state == "host" || peer.id == 0);
+                                    property <bool> is-host-member: peer.state == "host" || peer.id == 0;
                                     height: 42px;
                                     border-radius: 11px;
                                     border-width: 1px;
@@ -1036,7 +1037,7 @@ export component DashboardScreen inherits Rectangle {
                                             }
                                         }
 
-                                        if !root.is-host && peer-row.is-host-member: Rectangle {
+                                        if peer-row.is-host-member: Rectangle {
                                             horizontal-stretch: 0;
                                             height: 20px;
                                             border-radius: Theme.radius-pill;
@@ -1083,7 +1084,7 @@ export component DashboardScreen inherits Rectangle {
                                             }
                                         }
 
-                                        if root.is-host: HorizontalLayout {
+                                        if root.is-host && !peer-row.is-host-member: HorizontalLayout {
                                             spacing: 6px;
                                             alignment: end;
 
@@ -1125,6 +1126,24 @@ export component DashboardScreen inherits Rectangle {
                                                     y: 6.5px;
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+
+                                if root.is-host && root.peers.length <= 1: Rectangle {
+                                    height: 48px;
+                                    background: transparent;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text {
+                                            text: root.room-code != ""
+                                                ? "Share room code " + root.room-code + " to invite friends."
+                                                : "Invite a friend to start listening together.";
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }

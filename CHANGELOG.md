@@ -11,6 +11,22 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ---
 
+## [v0.1.8] — 2026-12-19
+
+### Fixed
+- **Core & GUI — Initial Guest Roster & Now Playing Race (`core/src/guest.rs`, `gui/src/state.rs`):**
+  - Cached the latest `NowPlaying` track alongside `roster` in `Guest` and re-emitted both immediately after `Event::Connected`, and stopped `Event::Connected` from clearing already-arrived roster/track on initial join so the last-joined guest always sees the full member list and active track immediately.
+- **Core & GUI — Instant Client-Side Kick & Clean Kicked-Guest Handling (`core/src/host.rs`, `core/src/guest.rs`, `gui/src/state.rs`):**
+  - Optimistically removed kicked peers immediately from the Host Dashboard (`confirm_kick`), notified the kicked guest with a `"kicked"` control message before closing WebRTC in the background, emitted `Event::PeerLeft` + `broadcast_peers()` immediately, and prevented kicked guests from auto-reconnecting back into the room.
+
+### Changed
+- **GUI — Host Always Visible in Room List (`gui/src/main.rs`, `gui/ui/dashboard.slint`):**
+  - Unified the Host and Guest Room cards so the host always sees themselves at the top of the Room list (`Room (N)` with the `HOST` badge) even before listeners join, with an inline invite hint when alone.
+- **GUI — Volume-Independent Full-Height Waveform (`gui/ui/dashboard.slint`, `gui/src/state.rs`):**
+  - Made all 20 waveform bars react at full height regardless of the guest volume slider (using color alone to show volume fill) and lowered the adaptive reference floor so low-volume source apps still produce full lively waveform motion.
+
+---
+
 ## [v0.1.7] — 2026-12-19
 
 ### Added

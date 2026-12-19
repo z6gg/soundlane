@@ -9,7 +9,7 @@ pub const WAVE_BAR_COUNT: usize = 20;
 pub const MAX_RECONNECT_ATTEMPTS: u8 = 3;
 const RECONNECT_COOLDOWN_SECS: [u32; 3] = [3, 5, 8];
 const TICKS_PER_SEC: u32 = 62;
-const WAVE_MIN_REF_PEAK: f32 = 0.14;
+const WAVE_MIN_REF_PEAK: f32 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -127,13 +127,13 @@ pub fn short_code_preview(code: &str) -> String {
 /// adaptive reference peak (`ref_peak`), so music reaches full bar travel even at low listening
 /// volume while gating silence and preventing loud tracks from flat-clipping.
 pub fn shape_audio_energy(raw_level: f32, ref_peak: f32) -> f32 {
-    const NOISE_FLOOR: f32 = 0.008;
+    const NOISE_FLOOR: f32 = 0.004;
     let raw = raw_level.clamp(0.0, 1.0);
     if raw <= NOISE_FLOOR {
         return 0.0;
     }
     let scale = ref_peak.max(WAVE_MIN_REF_PEAK);
-    let normalized = ((raw - NOISE_FLOOR) / (scale - NOISE_FLOOR).max(0.05)).clamp(0.0, 1.0);
+    let normalized = ((raw - NOISE_FLOOR) / (scale - NOISE_FLOOR).max(0.02)).clamp(0.0, 1.0);
     normalized.powf(0.85).clamp(0.0, 1.0)
 }
 
@@ -584,7 +584,7 @@ impl GuiState {
             handoff_selected_idx: -1,
             handoff_error: None,
             audio_level: 0.0,
-            audio_peak: 0.20,
+            audio_peak: 0.10,
             audio_stale_ticks: 0,
             audio_avg: 0.0,
             audio_sustained: 0.0,
@@ -661,7 +661,7 @@ impl GuiState {
 
     fn zero_audio_state(&mut self) {
         self.audio_level = 0.0;
-        self.audio_peak = 0.20;
+        self.audio_peak = 0.10;
         self.audio_stale_ticks = 0;
         self.audio_avg = 0.0;
         self.audio_sustained = 0.0;
@@ -1239,8 +1239,11 @@ impl GuiState {
     }
 
     pub fn confirm_kick(&mut self) -> Vec<Out> {
-        if let ModalKind::ConfirmKick { peer_id, .. } = self.modal.clone() {
+        if let ModalKind::ConfirmKick { peer_id, peer_name } = self.modal.clone() {
             self.modal = ModalKind::None;
+            self.peers.retain(|p| p.id != peer_id);
+            self.dirty_peers = true;
+            self.set_toast(format!("Removed {peer_name}"), ToastKind::Info);
             return vec![Out::Core(Command::Kick(peer_id))];
         }
         Vec::new()
@@ -1435,7 +1438,7 @@ impl GuiState {
 
             // Track live playback state from audio activity when not locked right after a manual toggle
             if !self.broadcast_muted && !self.connection_lost && self.play_toggle_lock_ticks == 0 {
-                if self.audio_level > 0.015 {
+                if self.audio_level > 0.008 {
                     self.silence_ticks = 0;
                     if !self.is_playing {
                         self.is_playing = true;
@@ -1530,6 +1533,7 @@ impl GuiState {
                 self.handoff_pending = false;
                 self.handoff_target_name.clear();
                 self.handoff_error = None;
+                self.dirty_peers = true;
                 if promoted_in_room {
                     self.can_media = false;
                     self.peers.clear();
@@ -1611,10 +1615,15 @@ impl GuiState {
                 self.handoff_pending = false;
                 self.handoff_target_name.clear();
                 self.can_media = false;
-                self.peers.clear();
-                self.dirty_peers = true;
-                self.track = None;
-                self.dirty_track = true;
+                if was_host || was_disconnected {
+                    self.peers.clear();
+                    self.dirty_peers = true;
+                    self.track = None;
+                    self.dirty_track = true;
+                } else if !supports_track_metadata(&self.active_app) {
+                    self.track = None;
+                    self.dirty_track = true;
+                }
                 if was_host {
                     self.room_code.clear();
                     self.room_locked = false;
@@ -1635,7 +1644,10 @@ impl GuiState {
                 if was_disconnected {
                     self.set_toast("Reconnected", ToastKind::Success);
                 }
-                vec![Out::Core(Command::SetVolume(self.volume))]
+                vec![
+                    Out::Core(Command::SetVolume(self.volume)),
+                    Out::Core(Command::ListPeers),
+                ]
             }
             Event::PeerJoined { id, name } => {
                 if self.screen == Screen::ExchangeHost {
@@ -1869,8 +1881,8 @@ impl GuiState {
                         self.clear_reconnect_state();
                         if prev == Some(Role::Guest) {
                             self.peers.clear();
-                            self.dirty_peers = true;
                         }
+                        self.dirty_peers = true;
                         if matches!(
                             self.modal,
                             ModalKind::IncomingHandoff { .. } | ModalKind::ConfirmHandoff { .. }
@@ -2002,11 +2014,15 @@ impl GuiState {
                 Vec::new()
             }
             Event::Ended { reason } => {
-                let host_ended = reason.to_ascii_lowercase().contains("host ended");
+                let lower_reason = reason.to_ascii_lowercase();
+                let host_ended = lower_reason.contains("host ended");
+                let kicked =
+                    lower_reason.contains("removed by host") || lower_reason.contains("kicked");
                 if self.screen == Screen::Dashboard
                     && self.role == Some(Role::Guest)
                     && !self.user_leaving
                     && !host_ended
+                    && !kicked
                 {
                     self.modal = ModalKind::None;
                     self.peers.clear();
@@ -2126,7 +2142,7 @@ impl GuiState {
         }
     }
 
-    fn effective_name(&self) -> String {
+    pub fn effective_name(&self) -> String {
         let trimmed = self.display_name.trim();
         if trimmed.is_empty() {
             default_system_name()
@@ -2716,7 +2732,14 @@ mod tests {
     #[test]
     fn waveform_sensitivity_is_balanced_instant_and_reacts_beyond_beats() {
         assert_eq!(shape_audio_energy(0.0, 0.20), 0.0);
-        assert_eq!(shape_audio_energy(0.006, 0.20), 0.0);
+        assert_eq!(shape_audio_energy(0.003, 0.20), 0.0);
+
+        // Very low source volume (e.g. Spotify turned way down) still reaches full movement
+        let low_vol_peak = shape_audio_energy(0.05, 0.05);
+        assert!(
+            low_vol_peak > 0.95,
+            "expected full peak travel at low app volume, got {low_vol_peak}"
+        );
 
         // Low-to-moderate volume reaches near-full movement without needing 100% app volume
         let moderate_peak = shape_audio_energy(0.20, 0.20);
@@ -3141,6 +3164,109 @@ mod tests {
         });
         assert_eq!(s.role, Some(Role::Host));
         assert!(s.peers.is_empty());
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListPeers))));
+    }
+
+    #[test]
+    fn confirm_kick_removes_peer_optimistically_and_kicked_guest_does_not_reconnect() {
+        // Host optimistic removal on confirm_kick
+        let mut host = make_state();
+        host.role = Some(Role::Host);
+        host.screen = Screen::Dashboard;
+        host.peers = vec![
+            PeerInfo {
+                id: 7,
+                name: "bob".into(),
+                state: "connected".into(),
+                can_media: false,
+            },
+            PeerInfo {
+                id: 8,
+                name: "carol".into(),
+                state: "connected".into(),
+                can_media: true,
+            },
+        ];
+        host.dirty_peers = false;
+
+        host.request_kick(7);
+        let outs = host.confirm_kick();
+        assert_eq!(host.modal, ModalKind::None);
+        assert_eq!(host.peers.len(), 1);
+        assert_eq!(host.peers[0].id, 8);
+        assert!(host.dirty_peers);
+        assert_eq!(
+            host.toast.as_ref().map(|t| t.text.as_str()),
+            Some("Removed bob")
+        );
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::Kick(7)))));
+
+        // Kicked guest goes cleanly to Screen::Ended without triggering auto-reconnect
+        for reason in ["removed by host", "You were kicked from the room"] {
+            let mut guest =
+                make_state().with_signal(Some(soundlane_core::api::DEFAULT_SIGNAL.into()));
+            guest.open_join_setup();
+            guest.join_invite_code = "K7M-4QP".into();
+            let _ = guest.submit_join();
+            let _ = guest.on_core_event(Event::Connected {
+                app: "spotify.exe".into(),
+            });
+            assert_eq!(guest.screen, Screen::Dashboard);
+
+            let _ = guest.on_core_event(Event::Ended {
+                reason: reason.into(),
+            });
+            assert_eq!(guest.screen, Screen::Ended);
+            assert!(!guest.connection_lost);
+            assert!(!guest.reconnecting);
+            assert_eq!(guest.reconnect_cooldown_ticks, 0);
+        }
+    }
+
+    #[test]
+    fn connected_preserves_pre_arrived_roster_and_track_on_initial_join() {
+        let mut s = make_state().with_signal(Some(soundlane_core::api::DEFAULT_SIGNAL.into()));
+        s.open_join_setup();
+        s.join_invite_code = "K7M-4QP".into();
+        let _ = s.submit_join();
+
+        // Simulate Peers and NowPlaying arriving slightly ahead of Event::Connected
+        let _ = s.on_core_event(Event::Peers(vec![
+            PeerInfo {
+                id: 0,
+                name: "alex".into(),
+                state: "host".into(),
+                can_media: false,
+            },
+            PeerInfo {
+                id: 1,
+                name: "tester".into(),
+                state: "connected".into(),
+                can_media: false,
+            },
+        ]));
+        let _ = s.on_core_event(Event::NowPlaying(Some(TrackInfo {
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            art: None,
+        })));
+
+        let outs = s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert_eq!(s.screen, Screen::Dashboard);
+        assert_eq!(s.peers.len(), 2);
+        assert_eq!(
+            s.track.as_ref().map(|t| t.title.as_str()),
+            Some("Midnight City")
+        );
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetVolume(80)))));
         assert!(outs
             .iter()
             .any(|o| matches!(o, Out::Core(Command::ListPeers))));
