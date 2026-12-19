@@ -69,6 +69,7 @@ export component DashboardScreen inherits Rectangle {
     in property <string> reconnect-status: "";
 
     callback volume-changed(int);
+    callback toggle-volume-mute();
     callback toggle-broadcast-mute();
     callback open-switch-app();
     callback prev-track();
@@ -495,7 +496,7 @@ export component DashboardScreen inherits Rectangle {
                                     mouse-cursor: pointer;
                                     clicked => {
                                         if (!root.is-host || root.host-monitored) {
-                                            root.volume-changed(root.volume > 0 ? 0 : 100);
+                                            root.toggle-volume-mute();
                                         } else {
                                             root.toggle-broadcast-mute();
                                         }
@@ -897,7 +898,7 @@ export component DashboardScreen inherits Rectangle {
                         Text {
                             text: root.is-host
                                 ? (root.peers.length > 0 ? "Listeners (" + root.peers.length + ")" : "Listeners")
-                                : "Room";
+                                : (!root.connection-lost && root.peers.length > 0 ? "Room (" + root.peers.length + ")" : "Room");
                             font-size: 12px;
                             font-weight: 600;
                             color: Theme.text-primary;
@@ -952,7 +953,7 @@ export component DashboardScreen inherits Rectangle {
                             padding-right: 4px;
                             alignment: start;
 
-                            if root.peers.length == 0: Rectangle {
+                            if root.connection-lost || root.peers.length == 0: Rectangle {
                                 height: 120px;
                                 background: transparent;
                                 VerticalLayout {
@@ -991,82 +992,138 @@ export component DashboardScreen inherits Rectangle {
                                 }
                             }
 
-                            for peer in root.peers: Rectangle {
-                                height: 42px;
-                                border-radius: 11px;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                background: Theme.bg-input;
+                            if !root.connection-lost && root.peers.length > 0: VerticalLayout {
+                                spacing: 7px;
+                                alignment: start;
 
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 10px;
-                                    spacing: 8px;
-                                    alignment: space-between;
+                                for peer in root.peers: peer-row := Rectangle {
+                                    property <bool> is-host-member: !root.is-host && (peer.state == "host" || peer.id == 0);
+                                    height: 42px;
+                                    border-radius: 11px;
+                                    border-width: 1px;
+                                    border-color: self.is-host-member ? Theme.border-accent : Theme.border;
+                                    background: Theme.bg-input;
 
                                     HorizontalLayout {
-                                        horizontal-stretch: 1;
+                                        padding-left: 12px;
+                                        padding-right: 10px;
                                         spacing: 8px;
-                                        alignment: start;
+                                        alignment: space-between;
 
-                                        Rectangle {
-                                            width: 7px;
-                                            height: 7px;
-                                            border-radius: 3.5px;
-                                            y: (parent.height - self.height) / 2;
-                                            background: Theme.neon;
+                                        HorizontalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 8px;
+                                            alignment: start;
+
+                                            Rectangle {
+                                                width: 7px;
+                                                height: 7px;
+                                                border-radius: 3.5px;
+                                                y: (parent.height - self.height) / 2;
+                                                background: Theme.neon;
+                                            }
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                text: peer.name;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
                                         }
 
-                                        Text {
-                                            text: peer.name;
-                                            font-size: 13px;
-                                            font-weight: 600;
-                                            color: Theme.text-primary;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-                                    }
-
-                                    if root.is-host: HorizontalLayout {
-                                        spacing: 6px;
-                                        alignment: end;
-
-                                        if root.show-media-controls: CircleIconButton {
-                                            size: 24px;
-                                            accent: peer.can-media;
+                                        if !root.is-host && peer-row.is-host-member: Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 20px;
+                                            border-radius: Theme.radius-pill;
+                                            border-width: 1px;
+                                            border-color: Theme.border-accent;
+                                            background: Theme.bg-tint-accent;
                                             y: (parent.height - self.height) / 2;
-                                            clicked => { root.toggle-peer-media(peer.id); }
+
+                                            HorizontalLayout {
+                                                padding-left: 7px;
+                                                padding-right: 7px;
+                                                spacing: 4px;
+                                                alignment: center;
+
+                                                CrownIcon {
+                                                    icon-size: 10px;
+                                                    icon-color: Theme.live-fg;
+                                                    y: (parent.height - self.height) / 2;
+                                                }
+
+                                                Text {
+                                                    text: "HOST";
+                                                    font-size: 9px;
+                                                    font-weight: 700;
+                                                    color: Theme.live-fg;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if !root.is-host && !peer-row.is-host-member && peer.can-media && root.show-media-controls: Rectangle {
+                                            horizontal-stretch: 0;
+                                            width: 22px;
+                                            height: 22px;
+                                            border-radius: 11px;
+                                            background: Theme.bg-elevated;
+                                            y: (parent.height - self.height) / 2;
+
                                             MusicNoteIcon {
-                                                icon-size: 12px;
-                                                icon-color: peer.can-media ? Theme.on-neon : Theme.text-muted;
-                                                x: 6px;
-                                                y: 6px;
-                                            }
-                                        }
-
-                                        CircleIconButton {
-                                            size: 24px;
-                                            enabled: !root.handoff-pending;
-                                            y: (parent.height - self.height) / 2;
-                                            clicked => { root.request-handoff(peer.id); }
-                                            CrownIcon {
-                                                icon-size: 12px;
-                                                icon-color: root.handoff-pending ? Theme.text-muted : Theme.text-secondary;
-                                                x: 6px;
-                                                y: 6px;
-                                            }
-                                        }
-
-                                        CircleIconButton {
-                                            size: 24px;
-                                            danger: true;
-                                            y: (parent.height - self.height) / 2;
-                                            clicked => { root.request-kick(peer.id); }
-                                            CloseIcon {
                                                 icon-size: 11px;
-                                                icon-color: Theme.text-muted;
-                                                x: 6.5px;
-                                                y: 6.5px;
+                                                icon-color: Theme.live-fg;
+                                                x: 5.5px;
+                                                y: 5.5px;
+                                            }
+                                        }
+
+                                        if root.is-host: HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: end;
+
+                                            if root.show-media-controls: CircleIconButton {
+                                                size: 24px;
+                                                accent: peer.can-media;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.toggle-peer-media(peer.id); }
+                                                MusicNoteIcon {
+                                                    icon-size: 12px;
+                                                    icon-color: peer.can-media ? Theme.on-neon : Theme.text-muted;
+                                                    x: 6px;
+                                                    y: 6px;
+                                                }
+                                            }
+
+                                            CircleIconButton {
+                                                size: 24px;
+                                                enabled: !root.handoff-pending;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.request-handoff(peer.id); }
+                                                CrownIcon {
+                                                    icon-size: 12px;
+                                                    icon-color: root.handoff-pending ? Theme.text-muted : Theme.text-secondary;
+                                                    x: 6px;
+                                                    y: 6px;
+                                                }
+                                            }
+
+                                            CircleIconButton {
+                                                size: 24px;
+                                                danger: true;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.request-kick(peer.id); }
+                                                CloseIcon {
+                                                    icon-size: 11px;
+                                                    icon-color: Theme.text-muted;
+                                                    x: 6.5px;
+                                                    y: 6.5px;
+                                                }
                                             }
                                         }
                                     }

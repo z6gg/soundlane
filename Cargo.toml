@@ -3,7 +3,7 @@ resolver = "2"
 members = ["core", "gui"]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 
 # Keep Windows debug artifacts and link times small: line tables for workspace

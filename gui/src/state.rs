@@ -456,6 +456,7 @@ pub struct GuiState {
     pub track: Option<TrackInfo>,
     pub delay_ms: u32,
     pub volume: u8,
+    pub pre_mute_volume: u8,
     pub can_media: bool,
     pub peers: Vec<PeerInfo>,
 
@@ -492,6 +493,7 @@ pub struct GuiState {
     pub live_wave_bar: f32,
     pub wave_tick: u32,
     pub marquee_time: f32,
+    pub logo_anim_time: f32,
 
     pub modal: ModalKind,
     pub toast: Option<Toast>,
@@ -559,6 +561,11 @@ impl GuiState {
             track: None,
             delay_ms: 400,
             volume: config.volume,
+            pre_mute_volume: if config.volume > 0 {
+                config.volume
+            } else {
+                100
+            },
             can_media: false,
             peers: Vec::new(),
             last_room_code: None,
@@ -587,6 +594,7 @@ impl GuiState {
             live_wave_bar: 0.08,
             wave_tick: 0,
             marquee_time: 0.0,
+            logo_anim_time: 0.0,
             modal: ModalKind::None,
             toast: None,
             config_save_ticks: 0,
@@ -1043,6 +1051,9 @@ impl GuiState {
         if clamped == self.volume {
             return Vec::new();
         }
+        if clamped > 0 {
+            self.pre_mute_volume = clamped;
+        }
         self.volume = clamped;
         // Debounce config disk write so dragging never blocks the UI thread
         self.config_save_ticks = 28;
@@ -1051,6 +1062,16 @@ impl GuiState {
             outs.push(Out::Core(Command::SetVolume(clamped)));
         }
         outs
+    }
+
+    pub fn toggle_volume_mute(&mut self) -> Vec<Out> {
+        if self.volume > 0 {
+            self.pre_mute_volume = self.volume;
+            self.set_volume(0)
+        } else {
+            let restore = self.pre_mute_volume.max(1);
+            self.set_volume(i32::from(restore))
+        }
     }
 
     pub fn flush_debounced_save(&mut self) -> Vec<Out> {
@@ -1387,6 +1408,13 @@ impl GuiState {
             }
         }
 
+        if self.screen == Screen::Welcome {
+            self.logo_anim_time += 0.016;
+            if self.logo_anim_time > 3600.0 {
+                self.logo_anim_time = 0.0;
+            }
+        }
+
         if self.screen == Screen::Dashboard {
             self.wave_tick = self.wave_tick.wrapping_add(1);
             self.marquee_time += 0.016;
@@ -1504,6 +1532,8 @@ impl GuiState {
                 self.handoff_error = None;
                 if promoted_in_room {
                     self.can_media = false;
+                    self.peers.clear();
+                    self.dirty_peers = true;
                     self.track = None;
                     self.dirty_track = true;
                     if matches!(self.modal, ModalKind::IncomingHandoff { .. }) {
@@ -1581,11 +1611,11 @@ impl GuiState {
                 self.handoff_pending = false;
                 self.handoff_target_name.clear();
                 self.can_media = false;
+                self.peers.clear();
+                self.dirty_peers = true;
                 self.track = None;
                 self.dirty_track = true;
                 if was_host {
-                    self.peers.clear();
-                    self.dirty_peers = true;
                     self.room_code.clear();
                     self.room_locked = false;
                     self.room_code_copied_ticks = 0;
@@ -1837,12 +1867,23 @@ impl GuiState {
                     Role::Host => {
                         self.last_room_code = None;
                         self.clear_reconnect_state();
+                        if prev == Some(Role::Guest) {
+                            self.peers.clear();
+                            self.dirty_peers = true;
+                        }
                         if matches!(
                             self.modal,
                             ModalKind::IncomingHandoff { .. } | ModalKind::ConfirmHandoff { .. }
                         ) {
                             self.modal = ModalKind::None;
                         }
+                        if self.screen == Screen::Welcome {
+                            self.logo_anim_time += 0.016;
+                            if self.logo_anim_time > 3600.0 {
+                                self.logo_anim_time = 0.0;
+                            }
+                        }
+
                         if self.screen == Screen::Dashboard {
                             return vec![Out::Core(Command::ListPeers)];
                         }
@@ -1870,6 +1911,13 @@ impl GuiState {
                             ) {
                                 self.modal = ModalKind::None;
                             }
+                            if self.screen == Screen::Welcome {
+                                self.logo_anim_time += 0.016;
+                                if self.logo_anim_time > 3600.0 {
+                                    self.logo_anim_time = 0.0;
+                                }
+                            }
+
                             if self.screen == Screen::Dashboard {
                                 return vec![Out::Core(Command::SetVolume(self.volume))];
                             }
@@ -1961,6 +2009,8 @@ impl GuiState {
                     && !host_ended
                 {
                     self.modal = ModalKind::None;
+                    self.peers.clear();
+                    self.dirty_peers = true;
                     self.zero_audio_state();
                     if self.connection_lost && self.reconnecting {
                         self.reconnecting = false;
@@ -2978,5 +3028,121 @@ mod tests {
             s.toast.as_ref().map(|t| t.text.as_str()),
             Some("Reconnected")
         );
+    }
+
+    #[test]
+    fn volume_mute_preserves_pre_mute_level_and_drag_while_muted() {
+        let mut s = make_state();
+        s.role = Some(Role::Guest);
+        s.screen = Screen::Dashboard;
+
+        // Set volume to 45%, mute -> 0%, unmute -> 45%
+        let outs = s.set_volume(45);
+        assert_eq!(s.volume, 45);
+        assert_eq!(s.pre_mute_volume, 45);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetVolume(45)))));
+
+        let outs = s.toggle_volume_mute();
+        assert_eq!(s.volume, 0);
+        assert_eq!(s.pre_mute_volume, 45);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetVolume(0)))));
+
+        let outs = s.toggle_volume_mute();
+        assert_eq!(s.volume, 45);
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::SetVolume(45)))));
+
+        // Mute again, then drag volume to 62% while muted -> pre_mute_volume updates to 62
+        let _ = s.toggle_volume_mute();
+        assert_eq!(s.volume, 0);
+        let _ = s.set_volume(62);
+        assert_eq!(s.volume, 62);
+        assert_eq!(s.pre_mute_volume, 62);
+        let _ = s.toggle_volume_mute();
+        assert_eq!(s.volume, 0);
+        let _ = s.toggle_volume_mute();
+        assert_eq!(s.volume, 62);
+
+        // Starting with saved volume == 0 falls back to pre_mute_volume == 100
+        let mut muted_start = GuiState::new(
+            GuiConfig {
+                display_name: Some("tester".into()),
+                volume: 0,
+            },
+            None,
+            None,
+        );
+        assert_eq!(muted_start.volume, 0);
+        assert_eq!(muted_start.pre_mute_volume, 100);
+        let _ = muted_start.toggle_volume_mute();
+        assert_eq!(muted_start.volume, 100);
+    }
+
+    #[test]
+    fn guest_peers_roster_populates_and_recovers_on_disconnect_and_handoff() {
+        let mut s = make_state().with_signal(Some(soundlane_core::api::DEFAULT_SIGNAL.into()));
+        s.open_join_setup();
+        s.join_invite_code = "K7M-4QP".into();
+        let _ = s.submit_join();
+        let _ = s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert!(s.peers.is_empty());
+
+        // Guest receives room roster with host (id=0, state="host") and peers
+        let roster = vec![
+            PeerInfo {
+                id: 0,
+                name: "alex".into(),
+                state: "host".into(),
+                can_media: false,
+            },
+            PeerInfo {
+                id: 1,
+                name: "tester".into(),
+                state: "connected".into(),
+                can_media: true,
+            },
+        ];
+        s.dirty_peers = false;
+        let _ = s.on_core_event(Event::Peers(roster.clone()));
+        assert_eq!(s.peers.len(), 2);
+        assert_eq!(s.peers[0].id, 0);
+        assert_eq!(s.peers[0].state, "host");
+        assert!(s.dirty_peers);
+
+        // Unexpected disconnect clears stale roster and enters connection_lost
+        let _ = s.on_core_event(Event::Ended {
+            reason: "connection Failed".into(),
+        });
+        assert!(s.connection_lost);
+        assert!(s.peers.is_empty());
+
+        // Reconnect + fresh Event::Peers repopulates cleanly
+        let _ = s.retry_reconnect();
+        let _ = s.on_core_event(Event::Connected {
+            app: "spotify.exe".into(),
+        });
+        assert!(!s.connection_lost);
+        let _ = s.on_core_event(Event::Peers(roster));
+        assert_eq!(s.peers.len(), 2);
+
+        // Promoting to host clears guest-perspective roster and requests host ListPeers
+        let outs = s.on_core_event(Event::Hosting {
+            app: "spotify.exe".into(),
+            delay_ms: 400,
+            monitored: false,
+            note: None,
+        });
+        assert_eq!(s.role, Some(Role::Host));
+        assert!(s.peers.is_empty());
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Out::Core(Command::ListPeers))));
     }
 }

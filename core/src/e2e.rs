@@ -352,16 +352,67 @@ fn room_code_multi_guest_join_and_audio() {
         matches!(e, Event::Latency(l) if l.frames > 20 && l.rtt_ms.is_some()).then_some(())
     });
 
-    // Both guests are registered on the host
+    // Both guests are registered on the host (host's ListPeers returns guests only, no id 0)
     host.send(Command::ListPeers);
     wait_for(&host, 10, |e| match e {
-        Event::Peers(p) if p.len() == 2 => Some(()),
+        Event::Peers(p) if p.len() == 2 && p.iter().all(|m| m.id != 0) => Some(()),
         _ => None,
     });
 
+    // Guests receive the full room roster (host as id 0 + alice + bob)
+    let has_full_roster = |p: &[PeerInfo], alice_media: bool| {
+        p.len() == 3
+            && p[0].id == 0
+            && p[0].name == "hosty"
+            && p[0].state == "host"
+            && p[0].can_media
+            && p[1].id == alice_id
+            && p[1].name == "alice"
+            && p[1].state == "connected"
+            && p[1].can_media == alice_media
+            && p[2].id == bob_id
+            && p[2].name == "bob"
+            && p[2].state == "connected"
+            && !p[2].can_media
+    };
+    alice.send(Command::ListPeers);
+    wait_for(&alice, 10, |e| match e {
+        Event::Peers(p) if has_full_roster(p, false) => Some(()),
+        _ => None,
+    });
+    bob.send(Command::ListPeers);
+    wait_for(&bob, 10, |e| match e {
+        Event::Peers(p) if has_full_roster(p, false) => Some(()),
+        _ => None,
+    });
+
+    // Permission toggle broadcasts updated roster to all guests
+    host.send(Command::Allow { peer: alice_id, permission: Permission::Media });
+    wait_for(&bob, 10, |e| match e {
+        Event::Peers(p) if has_full_roster(p, true) => Some(()),
+        _ => None,
+    });
+
+    // Kicking/leaving broadcasts updated roster to remaining guests
+    host.send(Command::Kick(bob_id));
+    wait_for(&alice, 10, |e| match e {
+        Event::Peers(p)
+            if p.len() == 2
+                && p[0].id == 0
+                && p[0].name == "hosty"
+                && p[1].id == alice_id
+                && p[1].name == "alice"
+                && p[1].can_media =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    bob.send(Command::Quit);
+    wait_for(&bob, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
+
     host.send(Command::Quit);
     wait_for(&alice, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
-    wait_for(&bob, 15, |e| matches!(e, Event::Ended { .. }).then_some(()));
 }
 
 #[test]

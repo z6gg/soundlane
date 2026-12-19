@@ -90,6 +90,7 @@ export component WelcomeScreen inherits Rectangle {
     in property <int> update-state: 0;
     in property <string> update-label: "";
     in property <int> update-progress: 0;
+    in property <float> logo-anim-time: 0.0;
 
     callback name-edited(string);
     callback open-host();
@@ -136,6 +137,8 @@ export component WelcomeScreen inherits Rectangle {
                     alignment: center;
                     SoundLaneLogo {
                         compact: false;
+                        animated: true;
+                        anim-time: root.logo-anim-time;
                     }
                 }
 

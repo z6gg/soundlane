@@ -39,6 +39,7 @@ export component MainWindow inherits Window {
     in property <int> update-state: 0;
     in property <string> update-label: "";
     in property <int> update-progress: 0;
+    in property <float> logo-anim-time: 0.0;
 
     in-out property <string> display-name;
     in property <string> starting-message: "Starting...";
@@ -149,6 +150,7 @@ export component MainWindow inherits Window {
     callback cancel-exchange();
 
     callback volume-changed(int);
+    callback toggle-volume-mute();
     callback toggle-broadcast-mute();
     callback open-switch-app();
     callback select-switch-app(int);
@@ -199,6 +201,7 @@ export component MainWindow inherits Window {
                 update-state: root.update-state;
                 update-label: root.update-label;
                 update-progress: root.update-progress;
+                logo-anim-time: root.logo-anim-time;
                 name-edited(t) => { root.name-edited(t); }
                 open-host => { root.open-host-setup(); }
                 open-join => { root.open-join-setup(); }
@@ -376,6 +379,7 @@ export component MainWindow inherits Window {
                 can-retry-reconnect: root.can-retry-reconnect;
                 reconnect-status: root.reconnect-status;
                 volume-changed(v) => { root.volume-changed(v); }
+                toggle-volume-mute => { root.toggle-volume-mute(); }
                 toggle-broadcast-mute => { root.toggle-broadcast-mute(); }
                 open-switch-app => { root.open-switch-app(); }
                 prev-track => { root.prev-track(); }

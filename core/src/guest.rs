@@ -49,6 +49,7 @@ pub struct Guest {
     handoff_aborted: AtomicBool,
     next: Mutex<Option<Arc<Guest>>>,
     can_media: AtomicBool,
+    roster: Mutex<Vec<PeerInfo>>,
     out: Mutex<Option<StreamHandle>>,
     started: AtomicBool,
     cancel: CancellationToken,
@@ -80,6 +81,7 @@ impl Guest {
             handoff_aborted: AtomicBool::new(false),
             next: Mutex::new(None),
             can_media: AtomicBool::new(false),
+            roster: Mutex::new(Vec::new()),
             out: Mutex::new(None),
             started: AtomicBool::new(false),
             cancel: CancellationToken::new(),
@@ -458,6 +460,11 @@ impl Guest {
                     self.ev.emit(Event::SourceChanged { app });
                 }
             }
+            "peers" => {
+                let roster = parse_peers_msg(&o);
+                *self.roster.lock() = roster.clone();
+                self.ev.emit(Event::Peers(roster));
+            }
             _ => {}
         }
     }
@@ -653,6 +660,10 @@ impl Guest {
     pub async fn handle(self: &Arc<Self>, cmd: Command) {
         match cmd {
             Command::SetVolume(v) => self.player.set_volume(v.min(100) as f32 / 100.0),
+            Command::ListPeers => {
+                let roster = self.roster.lock().clone();
+                self.ev.emit(Event::Peers(roster));
+            }
             Command::Status => self.ev.emit(Event::Latency(self.latency())),
             Command::PlayPause => self.request_media("media", "play/pause").await,
             Command::NextTrack => self.request_media("media_next", "next track").await,

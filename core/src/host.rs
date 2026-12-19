@@ -260,6 +260,16 @@ impl Host {
         }
     }
 
+    async fn broadcast_peers(&self) {
+        let snapshot: Vec<(u32, String, bool)> = self
+            .peers
+            .lock()
+            .values()
+            .map(|p| (p.id, p.name(), p.can_media.load(Ordering::Relaxed)))
+            .collect();
+        self.ctl_all(peers_msg(&self.opts.name, &snapshot)).await;
+    }
+
     fn ensure_player(&self) {
         if self.player_on.swap(true, Ordering::SeqCst) {
             return;
@@ -342,6 +352,7 @@ impl Host {
                         if removed {
                             if !me.quiet.load(Ordering::Relaxed) {
                                 me.ev.emit(Event::PeerLeft { id: p.id, name: p.name(), reason: st.to_string() });
+                                me.broadcast_peers().await;
                             }
                             let _ = p.pc.close().await;
                         }
@@ -375,6 +386,7 @@ impl Host {
                 if let Some(tr) = cur_track {
                     send_text(&peer.ctl, track_msg(Some(&tr))).await;
                 }
+                self.broadcast_peers().await;
             }
             "promote_reply" => {
                 if let Some(ho) = self.ho.lock().clone() {
@@ -611,6 +623,7 @@ impl Host {
                 if let Some(p) = p {
                     let _ = p.pc.close().await;
                     self.ev.emit(Event::Info(format!("kicked {}", p.name())));
+                    self.broadcast_peers().await;
                 }
             }
             Command::Allow { peer, permission } => self.set_perm(peer, permission, true).await,
@@ -650,6 +663,7 @@ impl Host {
             if on { "now " } else { "no longer " },
             perm
         )));
+        self.broadcast_peers().await;
     }
 
     async fn switch_source(self: &Arc<Self>, source: Source) {

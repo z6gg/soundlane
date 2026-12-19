@@ -12,7 +12,7 @@
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::api::TrackInfo;
+use crate::api::{PeerInfo, TrackInfo};
 
 pub const AUDIO_BUF_LIMIT: usize = 64 * 1024;
 pub const MAX_TRACK_ART_BYTES: usize = 48 * 1024;
@@ -136,6 +136,78 @@ pub fn parse_track_msg(o: &Value) -> Option<TrackInfo> {
     Some(TrackInfo { title, artist, art })
 }
 
+/// host -> guests: `{"t":"peers","host":"<name>","peers":[{"id":1,"name":"alice","can_media":true}, ...]}`
+pub fn peers_msg(host_name: &str, peers: &[(u32, String, bool)]) -> String {
+    let mut sorted: Vec<&(u32, String, bool)> = peers.iter().collect();
+    sorted.sort_by_key(|(id, _, _)| *id);
+    let list: Vec<Value> = sorted
+        .into_iter()
+        .map(|(id, name, can_media)| {
+            json!({
+                "id": id,
+                "name": clean_name(name),
+                "can_media": can_media,
+            })
+        })
+        .collect();
+    json!({
+        "t": "peers",
+        "host": clean_name(host_name),
+        "peers": list,
+    })
+    .to_string()
+}
+
+/// Parse a `"peers"` control message into a `Vec<PeerInfo>` with the host first (`id: 0`,
+/// `state: "host"`, `can_media: true`), followed by connected guests sorted by `id`.
+pub fn parse_peers_msg(o: &Value) -> Vec<PeerInfo> {
+    let mut roster = Vec::new();
+    let host_name = o
+        .get("host")
+        .and_then(|v| v.as_str())
+        .map(clean_name)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "host".into());
+    roster.push(PeerInfo {
+        id: 0,
+        name: host_name,
+        state: "host".into(),
+        can_media: true,
+    });
+
+    let mut guests: Vec<PeerInfo> = o
+        .get("peers")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_u64()? as u32;
+                    if id == 0 {
+                        return None;
+                    }
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(clean_name)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| format!("peer{id}"));
+                    let can_media =
+                        item.get("can_media").and_then(|v| v.as_bool()).unwrap_or(false);
+                    Some(PeerInfo {
+                        id,
+                        name,
+                        state: "connected".into(),
+                        can_media,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    guests.sort_by_key(|p| p.id);
+    roster.extend(guests);
+    roster
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +247,34 @@ mod tests {
         let a_val: Value = serde_json::from_str(&a_raw).unwrap();
         assert_eq!(a_val.get("t").and_then(|v| v.as_str()), Some("app"));
         assert_eq!(a_val.get("app").and_then(|v| v.as_str()), Some("firefox.exe"));
+    }
+
+    #[test]
+    fn peers_roundtrip_sorts_guests_after_host() {
+        let raw = peers_msg(
+            "dj",
+            &[
+                (2, "bob".into(), false),
+                (1, "alice".into(), true),
+            ],
+        );
+        let val: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(val.get("t").and_then(|v| v.as_str()), Some("peers"));
+        let roster = parse_peers_msg(&val);
+        assert_eq!(roster.len(), 3);
+        assert_eq!(roster[0].id, 0);
+        assert_eq!(roster[0].name, "dj");
+        assert_eq!(roster[0].state, "host");
+        assert!(roster[0].can_media);
+
+        assert_eq!(roster[1].id, 1);
+        assert_eq!(roster[1].name, "alice");
+        assert_eq!(roster[1].state, "connected");
+        assert!(roster[1].can_media);
+
+        assert_eq!(roster[2].id, 2);
+        assert_eq!(roster[2].name, "bob");
+        assert_eq!(roster[2].state, "connected");
+        assert!(!roster[2].can_media);
     }
 }

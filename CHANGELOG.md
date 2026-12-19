@@ -11,6 +11,21 @@ Because no numbered `v*` release tag has been cut yet (workspace version `0.1.0`
 
 ---
 
+## [v0.1.7] — 2026-12-19
+
+### Added
+- **Core & GUI — Live Room Member Roster for Guests (`core/src/protocol.rs`, `core/src/host.rs`, `core/src/guest.rs`, `gui/`):**
+  - Broadcast a wire-compatible `peers` control message from the host whenever members join, leave, get kicked, or have media permissions toggled, emitting `Event::Peers` on guests (with the host as `id: 0, state: "host"` and sorted listeners).
+  - Updated the Guest Dashboard Room card to display live member counts and rows with `HOST` badge / media indicator while keeping host-only actions hidden and recovering cleanly on disconnect or host handoff.
+- **GUI — Animated Landing Page Logo (`gui/ui/brand.slint`, `gui/ui/welcome.slint`):**
+  - Animated the 15 neon SoundLane logo bars smoothly on the Welcome screen inside a fixed-height container (keeping compact header logos static).
+
+### Fixed
+- **GUI — Preserve Pre-Mute Volume on Unmute (`gui/src/state.rs`, `gui/ui/dashboard.slint`):**
+  - Tracked `pre_mute_volume` and added `toggle_volume_mute()` so unmuting restores the user's previous volume level instead of resetting to `100%`.
+
+---
+
 ## [v0.1.6] — 2026-12-19
 
 ### Changed

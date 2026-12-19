@@ -5651,7 +5651,7 @@ dependencies = [
 
 [[package]]
 name = "soundlane"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "arboard",
  "clap",
@@ -5666,7 +5666,7 @@ dependencies = [
 
 [[package]]
 name = "soundlane-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

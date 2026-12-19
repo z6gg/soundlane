@@ -506,6 +506,10 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    bind!(on_toggle_volume_mute, |r, w| {
+        let outs = r.state.toggle_volume_mute();
+        r.run_outs(outs, &w);
+    });
     bind!(on_toggle_broadcast_mute, |r, w| {
         let outs = r.state.toggle_broadcast_mute();
         r.run_outs(outs, &w);
@@ -673,7 +677,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 r.run_outs(save_outs, &w);
             }
 
-            if r.state.screen == Screen::Dashboard {
+            if r.state.screen == Screen::Welcome {
+                w.set_logo_anim_time(r.state.logo_anim_time);
+            } else if r.state.screen == Screen::Dashboard {
                 r.sync_wave(&w);
             }
 
