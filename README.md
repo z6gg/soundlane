@@ -57,7 +57,17 @@ Grab the latest automatic build for **Windows (`x64`)** or **Linux (`x64`)** fro
 
 > **Linux runtime requirements:** Ensure `pactl` and `parec` (PulseAudio or `pipewire-pulse`) are installed for per-app capture, and optionally `playerctl` for media controls & Now Playing metadata.
 
-### Option 2 — Build from Source
+### Option 2 — Arch Linux (PKGBUILD)
+
+Build and install the `soundlane-bin` package from the PKGBUILD in this repo (it repackages the release binary):
+
+```bash
+git clone https://github.com/z6gg/soundlane.git
+cd soundlane/aur
+makepkg -si
+```
+
+### Option 3 — Build from Source
 
 #### Prerequisites
 - **Rust stable** (`1.95+`)
