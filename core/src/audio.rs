@@ -1,12 +1,15 @@
 //! Opus codec wrappers + sound card output / input (cpal).
 //!
+//! On Linux cpal is built with its native PipeWire host; `cpal::default_host()`
+//! picks PipeWire when the daemon is reachable and falls back to ALSA otherwise.
+//!
 //! cpal streams are not `Send` on every platform, so each stream lives on its
 //! own small thread that owns it until it is stopped.
 
 use crate::sync::{now, SyncPlayer, CH, FRAME, RATE};
 use anyhow::{anyhow, bail, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, SampleRate, StreamConfig};
+use cpal::{SampleFormat, StreamConfig};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -54,7 +57,7 @@ impl OpusDec {
 // ---- Devices --------------------------------------------------------------------
 
 fn dev_name(d: &cpal::Device) -> String {
-    d.name().unwrap_or_else(|_| "?".into())
+    d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "?".into())
 }
 
 pub fn list_input_devices() -> Vec<(u32, String)> {
@@ -70,14 +73,14 @@ fn pick_config(
 ) -> Result<(StreamConfig, SampleFormat)> {
     let mut best: Option<(StreamConfig, SampleFormat)> = None;
     for r in ranges {
-        if r.channels() as usize != CH || r.min_sample_rate().0 > RATE || r.max_sample_rate().0 < RATE {
+        if r.channels() as usize != CH || r.min_sample_rate() > RATE || r.max_sample_rate() < RATE {
             continue;
         }
         let fmt = r.sample_format();
         if fmt != SampleFormat::F32 && fmt != SampleFormat::I16 {
             continue;
         }
-        let cfg = r.with_sample_rate(SampleRate(RATE)).config();
+        let cfg = r.with_sample_rate(RATE).config();
         if fmt == SampleFormat::F32 || best.is_none() {
             best = Some((cfg, fmt));
         }
@@ -129,12 +132,12 @@ pub fn start_output(player: Arc<SyncPlayer>, device: Option<u32>) -> Result<Stre
                 SampleFormat::F32 => {
                     let p = player.clone();
                     dev.build_output_stream(
-                        &cfg,
+                        cfg,
                         move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                             let ts = info.timestamp();
                             let lat = ts
                                 .playback
-                                .duration_since(&ts.callback)
+                                .checked_duration_since(ts.callback)
                                 .map(|d| d.as_secs_f64())
                                 .filter(|l| (0.0..2.0).contains(l))
                                 .unwrap_or(lat_fallback);
@@ -148,12 +151,12 @@ pub fn start_output(player: Arc<SyncPlayer>, device: Option<u32>) -> Result<Stre
                     let p = player.clone();
                     let mut tmp: Vec<f32> = Vec::new();
                     dev.build_output_stream(
-                        &cfg,
+                        cfg,
                         move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
                             let ts = info.timestamp();
                             let lat = ts
                                 .playback
-                                .duration_since(&ts.callback)
+                                .checked_duration_since(ts.callback)
                                 .map(|d| d.as_secs_f64())
                                 .filter(|l| (0.0..2.0).contains(l))
                                 .unwrap_or(lat_fallback);
@@ -212,7 +215,7 @@ pub fn start_input(device: u32, tx: mpsc::SyncSender<Vec<i16>>) -> Result<Stream
             };
             let stream = match fmt {
                 SampleFormat::F32 => dev.build_input_stream(
-                    &cfg,
+                    cfg,
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
                         push(&mut data.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16));
                     },
@@ -220,7 +223,7 @@ pub fn start_input(device: u32, tx: mpsc::SyncSender<Vec<i16>>) -> Result<Stream
                     None,
                 )?,
                 _ => dev.build_input_stream(
-                    &cfg,
+                    cfg,
                     move |data: &[i16], _: &cpal::InputCallbackInfo| {
                         push(&mut data.iter().copied());
                     },
