@@ -1,27 +1,52 @@
 name: aur
 
-# publishes aur/PKGBUILD as soundlane-bin for the latest GitHub release
+# after each release: commit the new pkgver to aur/PKGBUILD on main (so a pulled
+# clone builds the latest), then publish that PKGBUILD as soundlane-bin if AUR_SSH_PRIVATE_KEY is set
 on:
   workflow_call:
   workflow_dispatch:
 
 jobs:
-  publish:
+  bump:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
-      - name: Set pkgver from latest release
-        id: ver
+      - name: Commit pkgver of latest release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
           v="${v#v}"
-          sed -i "s/^pkgver=.*/pkgver=$v/" aur/PKGBUILD
-          echo "v=$v" >> "$GITHUB_OUTPUT"
+          sed -i "s/^pkgver=.*/pkgver=$v/; s/^pkgrel=.*/pkgrel=1/" aur/PKGBUILD
+          git diff --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "aur: bump PKGBUILD to $v [skip ci]"
+          git push
 
-      - uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+  publish:
+    needs: bump
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Check for AUR key
+        id: key
+        env:
+          key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -n "$key" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "::notice::AUR_SSH_PRIVATE_KEY not set, skipping AUR publish"; fi
+          echo "v=$(sed -n 's/^pkgver=//p' aur/PKGBUILD)" >> "$GITHUB_OUTPUT"
+
+      - if: steps.key.outputs.ok == 'true'
+        uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
         with:
           pkgname: soundlane-bin
           pkgbuild: aur/PKGBUILD
@@ -31,4 +56,4 @@ jobs:
           commit_username: z6gg
           commit_email: z6gg@users.noreply.github.com
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          commit_message: Update to ${{ steps.ver.outputs.v }}
+          commit_message: Update to ${{ steps.key.outputs.v }}

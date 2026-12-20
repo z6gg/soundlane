@@ -194,5 +194,7 @@ jobs:
 
   aur:
     needs: release
+    permissions:
+      contents: write
     uses: ./.github/workflows/aur.yml
     secrets: inherit

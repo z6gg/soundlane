@@ -1,5 +1,5 @@
 # Maintainer: z6gg
-# pkgver and checksums are set by .github/workflows/aur.yml on each release
+# pkgver is committed by .github/workflows/aur.yml on each release; AUR checksums are filled in there
 pkgname=soundlane-bin
 pkgver=0.1.8
 pkgrel=1
