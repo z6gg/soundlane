@@ -11,12 +11,8 @@ pub fn supports_track_metadata(raw: &str) -> bool {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
-    let stem = lower
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(&lower)
-        .strip_suffix(".exe")
-        .unwrap_or(&lower);
+    let file = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
     !matches!(
         stem,
         "discord"
@@ -38,12 +34,8 @@ pub fn supports_track_metadata(raw: &str) -> bool {
 pub fn describe_app(raw: &str) -> AppDescriptor {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
-    let stem = lower
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(&lower)
-        .strip_suffix(".exe")
-        .unwrap_or(&lower);
+    let file = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
 
     let known: Option<(&'static str, &'static str)> = if stem.contains("spotify") {
         Some(("spotify", "Spotify"))
@@ -139,6 +131,22 @@ mod tests {
         let sc = describe_app("soundcloud");
         assert_eq!(sc.kind, "soundcloud");
         assert_eq!(sc.display_name, "SoundCloud");
+    }
+
+    #[test]
+    fn handles_full_paths_in_exclusions_and_descriptions() {
+        assert!(!supports_track_metadata("/usr/bin/zoom"));
+        assert!(!supports_track_metadata("/usr/bin/discord"));
+        assert!(supports_track_metadata("/usr/bin/spotify"));
+        let am = describe_app("/usr/bin/music.ui");
+        assert_eq!(am.kind, "applemusic");
+        assert_eq!(am.display_name, "Apple Music");
+        assert!(supports_track_metadata("/usr/bin/music.ui"));
+        let zoom = describe_app("/usr/bin/zoom");
+        assert_eq!(zoom.kind, "generic");
+        assert_eq!(zoom.display_name, "Zoom");
+        let spotify = describe_app("/opt/spotify/spotify.exe");
+        assert_eq!(spotify.kind, "spotify");
     }
 
     #[test]

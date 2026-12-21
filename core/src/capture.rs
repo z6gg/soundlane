@@ -10,7 +10,7 @@ use crate::sync::{CH, FRAME, FRAME_DUR, RATE};
 use crate::Source;
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -401,21 +401,25 @@ pub fn list_apps() -> Vec<String> {
         if !(cfg!(unix) && have_tool("pactl")) {
             return Vec::new();
         }
-        let me = std::process::id().to_string();
-        let mut seen: std::collections::BTreeMap<String, String> = Default::default();
-        for s in list_sink_inputs().unwrap_or_default() {
-            if s.prop("application.process.id") == me {
-                continue;
-            }
-            let key = if s.prop("application.process.binary").is_empty() {
-                s.app_key()
-            } else {
-                s.prop("application.process.binary").to_string()
-            };
-            seen.insert(key, s.prop("media.name").chars().take(55).collect());
-        }
-        seen.into_iter().map(|(k, v)| format!("{k}   {v}")).collect()
+        list_apps_from(&list_sink_inputs().unwrap_or_default(), &std::process::id().to_string())
     }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn list_apps_from(inputs: &[SinkInput], own_pid: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    for s in inputs {
+        if s.prop("application.process.id") == own_pid {
+            continue;
+        }
+        let key = if s.prop("application.process.binary").is_empty() {
+            s.app_key()
+        } else {
+            s.prop("application.process.binary").to_string()
+        };
+        seen.insert(key);
+    }
+    seen.into_iter().collect()
 }
 
 #[cfg(windows)]
@@ -781,5 +785,44 @@ mod tests {
         lower.sort();
         lower.dedup();
         assert_eq!(lower.len(), apps.len());
+    }
+
+    #[test]
+    fn linux_list_apps_keys_match_pulse_capture() {
+        let props = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+        };
+        let inputs = vec![
+            SinkInput {
+                index: 1,
+                sink: None,
+                props: props(&[
+                    ("application.name", "Spotify"),
+                    ("application.process.binary", "spotify"),
+                    ("application.process.id", "123"),
+                    ("media.name", "Track Title"),
+                ]),
+            },
+            SinkInput {
+                index: 2,
+                sink: None,
+                props: props(&[
+                    ("application.name", "Firefox"),
+                    ("application.process.id", "124"),
+                ]),
+            },
+            SinkInput {
+                index: 3,
+                sink: None,
+                props: props(&[
+                    ("application.name", "Self"),
+                    ("application.process.id", "999"),
+                ]),
+            },
+        ];
+        let apps = list_apps_from(&inputs, "999");
+        assert_eq!(apps, vec!["Firefox".to_string(), "spotify".to_string()]);
+        let cap = PulseAppCapture::new(&apps[1], false);
+        assert!(cap.matches(&inputs[0]));
     }
 }

@@ -92,7 +92,7 @@ pub enum Command {
     // ----- start a session (first command) -----
     /// `host(app)`: open a room broadcasting `options.source`.
     Host(HostOptions),
-    /// `join(invite)`: join a room from either a short room code (`K7M-4QP`) via the
+    /// `join(invite)`: join a room from either a short room code (`K7M4Q-PX9RT`) via the
     /// signalling broker or a manual `O-...` invite code. Manual invites reply with
     /// [`Event::AnswerReady`] that the user must send back to the host; short room codes
     /// connect directly to [`Event::Connected`].
@@ -270,5 +270,5 @@ pub enum Event {
 /// Public STUN server used by `--stun` when no url is given.
 pub const DEFAULT_STUN: &str = "stun:stun.l.google.com:19302";
 
-/// Default public signalling broker used for short reusable room codes (`XXX-XXX`).
+/// Default public signalling broker used for short reusable room codes (`XXXXX-XXXXX`).
 pub const DEFAULT_SIGNAL: &str = "https://ntfy.sh";

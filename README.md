@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Broadcast one application's audio directly to friends over peer-to-peer WebRTC —<br/>clock-synchronized in Rust, with encrypted 6-character room codes and zero audio servers.</strong>
+  <strong>Broadcast one application's audio directly to friends over peer-to-peer WebRTC —<br/>clock-synchronized in Rust, with encrypted 10-character room codes and zero audio servers.</strong>
 </p>
 
 ---
@@ -32,7 +32,7 @@ Most listening-party tools force everyone onto the same streaming subscription, 
 - **Per-App Audio Isolation** — Captures *only* the application you choose (Spotify, YouTube Music, Apple Music, VLC, browser tabs, etc.) via **Windows WASAPI per-process loopback** or **Linux PipeWire / PulseAudio** null-sink routing.
 - **Direct Peer-to-Peer WebRTC + Opus** — High-clarity stereo Opus (`128 kbps` default, configurable) streams directly from host to guests over WebRTC data channels. No accounts, no logins, no media servers.
 - **Sub-Millisecond Clock Sync** — Continuous min-RTT clock estimation and a micro-resampling playout buffer lock every guest to the host's timeline (`< 1 ms` drift).
-- **One-Step Encrypted Room Codes** — Hosts automatically get a short, reusable room code (e.g. `K7M-4QP`) with lock/unlock and regeneration. Signalling payloads are **ChaCha20-Poly1305** encrypted over hashed topics (`ntfy.sh` with `X-Cache: no`), with full offline manual `O-` / `A-` invite fallback.
+- **One-Step Encrypted Room Codes** — Hosts automatically get a short, reusable room code (e.g. `K7M4Q-PX9RT`) with lock/unlock and regeneration. Signalling payloads are **ChaCha20-Poly1305** encrypted over hashed topics (`ntfy.sh` with `X-Cache: no`), with full offline manual `O-` / `A-` invite fallback.
 - **Shared Listening Controls** — Live **Now Playing** track title, artist, and album art synced to all guests (Windows SMTC / Linux MPRIS), 60 Hz audio-reactive waveform deck, live source switching, broadcast mute, per-guest media control permissions (`Prev` / `Play-Pause` / `Next`), and seamless **host handoff**.
 - **Native Cross-Platform Desktop App** — Lightweight, frameless **Slint** desktop UI (`Windows` & `Linux`, system dark/light theme) with built-in update checking and one-click self-updating.
 

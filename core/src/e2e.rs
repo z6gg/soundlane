@@ -144,6 +144,33 @@ fn declined_handoff_keeps_the_host() {
 }
 
 #[test]
+fn handoff_aborts_when_target_disconnects_and_allows_retry() {
+    let host = start_host("hosty");
+    let (a, a_id) = connect(&host, "alice");
+    let (b, b_id) = connect(&host, "bob");
+
+    host.send(Command::Handoff(a_id));
+    wait_for(&a, 20, |e| matches!(e, Event::HandoffRequested { .. }).then_some(()));
+    a.send(Command::Quit);
+
+    // The host must abort promptly instead of waiting for the 120 s reply timeout.
+    wait_for(&host, 10, |e| match e {
+        Event::HandoffStatus(s) if s.contains("still the host") => Some(()),
+        _ => None,
+    });
+
+    // A stale HandoffState must not block retrying with another guest.
+    host.send(Command::Handoff(b_id));
+    wait_for(&b, 20, |e| matches!(e, Event::HandoffRequested { .. }).then_some(()));
+    b.send(Command::DeclineHandoff);
+    wait_for(&host, 10, |e| match e {
+        Event::HandoffStatus(s) if s.contains("declined") => Some(()),
+        _ => None,
+    });
+    host.send(Command::Quit);
+}
+
+#[test]
 fn bad_codes_are_rejected() {
     let guest = spawn();
     guest.send(Command::Join { invite: "O-garbage".into(), options: JoinOptions::new("x") });
@@ -333,7 +360,7 @@ fn join_by_room_code(host: &CoreHandle, signal_url: &str, room_code: &str, name:
 fn room_code_multi_guest_join_and_audio() {
     let ntfy = spawn_fake_ntfy();
     let (host, code) = start_signalled_host("hosty", &ntfy.url);
-    assert_eq!(code.len(), 7);
+    assert_eq!(code.len(), 11);
 
     // Join first guest using lowercase, no-dash form
     let messy_code = code.replace('-', "").to_lowercase();
@@ -499,7 +526,7 @@ fn host_live_switch_source_and_broadcast_mute() {
     assert!(frames > 5, "expected audio frames after switch, got {frames}");
 
     // Failed switch emits an error without tearing down the room
-    host.send(Command::SwitchSource(Source::App("definitely-not-a-running-app-xyz".into())));
+    host.send(Command::SwitchSource(Source::Device(999_999)));
     wait_for(&host, 5, |e| matches!(e, Event::Error(_)).then_some(()));
 
     host.send(Command::Quit);

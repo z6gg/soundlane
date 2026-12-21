@@ -1,9 +1,11 @@
 //! Short room-code signalling over a public message broker (`ntfy.sh` by default).
 //!
 //! Instead of pasting ~100-char `O-...` / `A-...` codes both ways, a host gets one
-//! reusable 6-character code (`XXX-XXX`, e.g. `K7M-4QP`). The topic name and an
-//! AEAD encryption key are derived from the code via SHA-256, and every published
-//! message sets `X-Cache: no` so the broker never persists or sees raw SDPs/IPs.
+//! reusable 10-character code (`XXXXX-XXXXX`, e.g. `K7M4Q-PX9RT`). The topic name
+//! and an AEAD encryption key are derived from the code with HMAC-SHA-256
+//! stretching, and every published message sets `X-Cache: no` so the broker never
+//! persists or sees raw SDPs/IPs. Legacy 6-character codes are still accepted so
+//! new guests can join older hosts.
 
 use anyhow::{anyhow, bail, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -14,8 +16,6 @@ use futures_util::StreamExt;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -27,6 +27,10 @@ pub const ROOM_CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ENVELOPE_PREFIX: &str = "SL1:";
 const TOPIC_DOMAIN: &str = "soundlane-v1-topic:";
 const KEY_DOMAIN: &str = "soundlane-v1-key:";
+const ROOM_CODE_LEN: usize = 10;
+const LEGACY_ROOM_CODE_LEN: usize = 6;
+const KDF_ITERATIONS: u32 = 10_000;
+const MAX_SIGNAL_LINE_BYTES: usize = 64 * 1024;
 
 /// Messages exchanged inside encrypted `SL1:` envelopes on the room's broker topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,17 +42,17 @@ pub enum SignalMsg {
     Reject { g: String, reason: String },
 }
 
-/// Generate a random 6-character room code formatted as `XXX-XXX` (30 bits of entropy).
+/// Generate a random 10-character room code formatted as `XXXXX-XXXXX` (50 bits of entropy).
 pub fn generate_room_code() -> String {
     let mut rng = rand::rng();
-    let mut raw = [0u8; 6];
+    let mut raw = [0u8; ROOM_CODE_LEN];
     for b in &mut raw {
         *b = ROOM_CODE_ALPHABET[rng.random_range(0..ROOM_CODE_ALPHABET.len())];
     }
     format!(
         "{}-{}",
-        std::str::from_utf8(&raw[..3]).unwrap(),
-        std::str::from_utf8(&raw[3..]).unwrap()
+        std::str::from_utf8(&raw[..5]).unwrap(),
+        std::str::from_utf8(&raw[5..]).unwrap()
     )
 }
 
@@ -65,15 +69,15 @@ pub fn is_manual_invite(input: &str) -> bool {
 }
 
 /// Strip dashes/whitespace, uppercase, validate against [`ROOM_CODE_ALPHABET`],
-/// and return the 6 raw characters (e.g. `"K7M4QP"`).
+/// and return the raw characters (6 legacy or 10 current).
 fn raw_room_code(input: &str) -> Result<String> {
     let clean: String = input
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    if clean.len() != 6 {
-        bail!("room code must be 6 characters (e.g. K7M-4QP)");
+    if clean.len() != LEGACY_ROOM_CODE_LEN && clean.len() != ROOM_CODE_LEN {
+        bail!("room code must be 6 or 10 characters (e.g. K7M4Q-PX9RT)");
     }
     if let Some(bad) = clean.bytes().find(|b| !ROOM_CODE_ALPHABET.contains(b)) {
         bail!(
@@ -84,34 +88,76 @@ fn raw_room_code(input: &str) -> Result<String> {
     Ok(clean)
 }
 
-/// Normalize and validate a user-entered room code into canonical `XXX-XXX` form.
+/// Normalize and validate a user-entered room code into canonical `XXX-XXX` / `XXXXX-XXXXX` form.
 pub fn parse_room_code(input: &str) -> Result<String> {
     let raw = raw_room_code(input)?;
-    Ok(format!("{}-{}", &raw[..3], &raw[3..]))
+    let mid = raw.len() / 2;
+    Ok(format!("{}-{}", &raw[..mid], &raw[mid..]))
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= block[i];
+        opad[i] ^= block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+/// PBKDF2-like HMAC-SHA256 stretching so offline guessing of a room code is slow.
+fn stretch_code(raw: &str, domain: &str) -> [u8; 32] {
+    let mut out = hmac_sha256(raw.as_bytes(), domain.as_bytes());
+    for _ in 1..KDF_ITERATIONS {
+        out = hmac_sha256(raw.as_bytes(), &out);
+    }
+    out
+}
+
+fn topic_and_key(code: &str) -> Result<(String, [u8; 32])> {
+    let raw = raw_room_code(code)?;
+    if raw.len() == LEGACY_ROOM_CODE_LEN {
+        let mut topic_h = Sha256::new();
+        topic_h.update(TOPIC_DOMAIN.as_bytes());
+        topic_h.update(raw.as_bytes());
+        let topic = format!("soundlane-v1-{}", hex::encode(&topic_h.finalize()[..12]));
+        let mut key_h = Sha256::new();
+        key_h.update(KEY_DOMAIN.as_bytes());
+        key_h.update(raw.as_bytes());
+        return Ok((topic, key_h.finalize().into()));
+    }
+    let master = stretch_code(&raw, "soundlane-v2-master:");
+    let mut topic_h = Sha256::new();
+    topic_h.update(b"soundlane-v2-topic:");
+    topic_h.update(master);
+    let topic = format!("soundlane-v2-{}", hex::encode(&topic_h.finalize()[..12]));
+    let mut key_h = Sha256::new();
+    key_h.update(b"soundlane-v2-key:");
+    key_h.update(master);
+    Ok((topic, key_h.finalize().into()))
 }
 
 /// Derive a collision-resistant broker topic name from a room code without exposing the code.
 pub fn topic_for_code(code: &str) -> Result<String> {
-    let raw = raw_room_code(code)?;
-    let mut h = Sha256::new();
-    h.update(TOPIC_DOMAIN.as_bytes());
-    h.update(raw.as_bytes());
-    let digest = h.finalize();
-    Ok(format!("soundlane-v1-{}", hex::encode(&digest[..12])))
-}
-
-fn key_for_code(code: &str) -> Result<[u8; 32]> {
-    let raw = raw_room_code(code)?;
-    let mut h = Sha256::new();
-    h.update(KEY_DOMAIN.as_bytes());
-    h.update(raw.as_bytes());
-    Ok(h.finalize().into())
+    Ok(topic_and_key(code)?.0)
 }
 
 /// Encrypt and encode a [`SignalMsg`] into an `SL1:...` wire envelope bound to the room's topic.
 pub fn seal(code: &str, msg: &SignalMsg) -> Result<String> {
-    let topic = topic_for_code(code)?;
-    let key = key_for_code(code)?;
+    let (topic, key) = topic_and_key(code)?;
     let plaintext = serde_json::to_vec(msg)?;
 
     let mut rng = rand::rng();
@@ -138,8 +184,7 @@ pub fn open(code: &str, envelope: &str) -> Option<SignalMsg> {
     if combined.len() < 12 + 16 {
         return None;
     }
-    let topic = topic_for_code(code).ok()?;
-    let key = key_for_code(code).ok()?;
+    let (topic, key) = topic_and_key(code).ok()?;
     let (nonce_bytes, ciphertext) = combined.split_at(12);
     let cipher = ChaCha20Poly1305::new((&key).into());
     let plaintext = cipher
@@ -171,14 +216,6 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
-}
-
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Pluggable pub/sub signalling transport so `ntfy.sh` can be swapped or mocked cleanly.
-pub trait SignalBroker: Send + Sync {
-    fn subscribe(&self, topic: &str) -> BoxFuture<'_, Result<Subscription>>;
-    fn publish(&self, topic: &str, body: &str) -> BoxFuture<'_, Result<()>>;
 }
 
 /// Signalling broker backed by an `ntfy` HTTP server (`https://ntfy.sh` or self-hosted).
@@ -216,11 +253,11 @@ impl NtfyBroker {
     }
 }
 
-impl SignalBroker for NtfyBroker {
-    fn subscribe(&self, topic: &str) -> BoxFuture<'_, Result<Subscription>> {
+impl NtfyBroker {
+    pub async fn subscribe(&self, topic: &str) -> Result<Subscription> {
         let url = self.stream_url(topic);
         let client = self.client.clone();
-        Box::pin(async move {
+        {
             let (tx, rx) = mpsc::unbounded_channel::<String>();
             let cancel = CancellationToken::new();
             let (open_tx, open_rx) = oneshot::channel::<Result<()>>();
@@ -281,6 +318,9 @@ impl SignalBroker for NtfyBroker {
                         };
                         match next_chunk {
                             Ok(Some(Ok(bytes))) => {
+                                if bytes.len() > MAX_SIGNAL_LINE_BYTES {
+                                    break;
+                                }
                                 buf.extend_from_slice(&bytes);
                                 while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                                     let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
@@ -308,6 +348,9 @@ impl SignalBroker for NtfyBroker {
                                             _ => {} // keepalive, poll_request, etc.
                                         }
                                     }
+                                }
+                                if buf.len() > MAX_SIGNAL_LINE_BYTES {
+                                    break;
                                 }
                             }
                             Ok(Some(Err(_))) | Ok(None) | Err(_) => {
@@ -347,31 +390,28 @@ impl SignalBroker for NtfyBroker {
                     bail!("timed out connecting to signalling server")
                 }
             }
-        })
+        }
     }
 
-    fn publish(&self, topic: &str, body: &str) -> BoxFuture<'_, Result<()>> {
+    pub async fn publish(&self, topic: &str, body: &str) -> Result<()> {
         let url = self.topic_url(topic);
-        let body = body.to_string();
-        let client = self.client.clone();
-        Box::pin(async move {
-            let resp = client
-                .post(&url)
-                .header("X-Cache", "no")
-                .header("Content-Type", "text/plain; charset=utf-8")
-                .timeout(Duration::from_secs(10))
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| anyhow!("signalling publish failed: {e}"))?;
-            if resp.status().as_u16() == 429 {
-                bail!("signalling server rate limit reached — wait a moment or use a manual invite");
-            }
-            if !resp.status().is_success() {
-                bail!("signalling publish returned HTTP {}", resp.status());
-            }
-            Ok(())
-        })
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Cache", "no")
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .timeout(Duration::from_secs(10))
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|e| anyhow!("signalling publish failed: {e}"))?;
+        if resp.status().as_u16() == 429 {
+            bail!("signalling server rate limit reached — wait a moment or use a manual invite");
+        }
+        if !resp.status().is_success() {
+            bail!("signalling publish returned HTTP {}", resp.status());
+        }
+        Ok(())
     }
 }
 
@@ -383,8 +423,8 @@ mod tests {
     fn generated_codes_match_format_and_alphabet() {
         for _ in 0..50 {
             let code = generate_room_code();
-            assert_eq!(code.len(), 7);
-            assert_eq!(&code[3..4], "-");
+            assert_eq!(code.len(), 11);
+            assert_eq!(&code[5..6], "-");
             let parsed = parse_room_code(&code).expect("generated code should parse");
             assert_eq!(parsed, code);
         }
@@ -394,6 +434,7 @@ mod tests {
     fn parse_normalizes_and_rejects_invalid_codes() {
         assert_eq!(parse_room_code("k7m4qp").unwrap(), "K7M-4QP");
         assert_eq!(parse_room_code("  k7m - 4qp ").unwrap(), "K7M-4QP");
+        assert_eq!(parse_room_code("k7m4qpx9rt").unwrap(), "K7M4Q-PX9RT");
         assert!(parse_room_code("K7M-4Q").is_err());
         assert!(parse_room_code("K7M-4QPX").is_err());
         assert!(parse_room_code("K7O-4QP").is_err()); // O disallowed
@@ -416,9 +457,13 @@ mod tests {
         let t2 = topic_for_code("k7m4qp").unwrap();
         assert_eq!(t1, t2);
         assert!(t1.starts_with("soundlane-v1-"));
-        assert_eq!(t1.len(), "soundlane-v1-".len() + 24);
+        assert_eq!(t1, "soundlane-v1-65f572dd2f590bb94c0e88d6");
         assert!(!t1.to_ascii_uppercase().contains("K7M"));
         assert!(!t1.to_ascii_uppercase().contains("4QP"));
+
+        let t3 = topic_for_code("K7M4Q-PX9RT").unwrap();
+        assert!(t3.starts_with("soundlane-v2-"));
+        assert_eq!(t3.len(), "soundlane-v2-".len() + 24);
     }
 
     #[test]
@@ -434,7 +479,7 @@ mod tests {
         assert!(!env1.contains("O-TESTDATA"));
 
         assert_eq!(open(code, &env1), Some(msg.clone()));
-        assert_eq!(open("k7m4qp", &env2), Some(msg));
+        assert_eq!(open("k7m4qp", &env2), Some(msg.clone()));
         // Wrong code fails
         assert_eq!(open("K7M-4QR", &env1), None);
         // Non-envelope noise ignored
@@ -444,5 +489,9 @@ mod tests {
         let last = tampered.pop().unwrap();
         tampered.push(if last == 'A' { 'B' } else { 'A' });
         assert_eq!(open(code, &tampered), None);
+
+        let new_code = "K7M4Q-PX9RT";
+        let env3 = seal(new_code, &msg).unwrap();
+        assert_eq!(open(new_code, &env3), Some(msg));
     }
 }

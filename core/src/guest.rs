@@ -9,7 +9,7 @@ use crate::code::{diagnose, pack_code, split_sdp_candidates, unpack_code};
 use crate::host::Host;
 use crate::protocol::*;
 use crate::rtc::*;
-use crate::signal::{self, NtfyBroker, SignalBroker, SignalMsg};
+use crate::signal::{self, NtfyBroker, SignalMsg};
 use crate::sync::{now, ClockSync, SyncPlayer, RATE};
 use crate::{Emitter, Internal};
 use anyhow::{anyhow, bail, Result};
@@ -216,7 +216,7 @@ impl Guest {
             .await;
     }
 
-    /// Join a room using a short room code (`XXX-XXX`) via the signalling broker.
+    /// Join a room using a short room code (`XXXXX-XXXXX`) via the signalling broker.
     pub async fn join_via_broker(
         self: &Arc<Self>,
         signal_url: String,
@@ -511,7 +511,7 @@ impl Guest {
                             let level = (rms * 1.85 + peak * 0.35).clamp(0.0, 1.0);
                             self.ev.emit(Event::AudioLevel(level));
                         }
-                        self.player.add(idx, &pcm);
+                        self.player.add(idx, pcm);
                     }
                 }
             }
@@ -581,15 +581,22 @@ impl Guest {
         let ctl = self.ctl.lock().clone();
         let Some(ctl) = ctl else { return };
 
-        let cap = match resolve_source(&source, false).map(|(c, note)| {
-            if let Some(n) = note {
-                self.ev.emit(Event::Info(n));
+        let source_for_cap = source.clone();
+        let resolved = tokio::task::spawn_blocking(move || resolve_source(&source_for_cap, false)).await;
+        let cap = match resolved {
+            Ok(Ok((c, note))) => {
+                if let Some(n) = note {
+                    self.ev.emit(Event::Info(n));
+                }
+                c
             }
-            c
-        }) {
-            Ok(c) => c,
-            Err(e) => {
+            Ok(Err(e)) => {
                 self.ev.error(format!("{e}"));
+                self.decline_handoff().await;
+                return;
+            }
+            Err(e) => {
+                self.ev.error(format!("failed to resolve source: {e}"));
                 self.decline_handoff().await;
                 return;
             }

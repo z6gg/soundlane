@@ -75,7 +75,7 @@ export component JoinSetupScreen inherits Rectangle {
                         TextInputBox {
                             horizontal-stretch: 1;
                             text <=> root.invite-code;
-                            placeholder: "e.g. K7M-4QP or O-...";
+                            placeholder: "e.g. K7M4Q-PX9RT or O-...";
                             edited(t) => { root.invite-edited(t); }
                             accepted(_) => { root.submit(); }
                         }
