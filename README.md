@@ -113,9 +113,14 @@ cargo fmt -p soundlane -- --check
 
 ---
 
-## Contributing, Security & License
+## Contributing & Security
 
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules and local dev setup.
 - See [SECURITY.md](SECURITY.md) for SoundLane's encryption model and vulnerability reporting.
 - See [CHANGELOG.md](CHANGELOG.md) for a full history of changes.
-- Copyright © 2026 **z6gg** — licensed under the **GNU GPL v3** or later ([LICENSE](LICENSE)).
+
+## License
+
+Copyright (C) 2026 z6
+
+SoundLane is free software under the [GNU General Public License](LICENSE), version 3 or later. You can use, change and share it, and versions you share have to stay open source under the same license. It comes without any warranty.
