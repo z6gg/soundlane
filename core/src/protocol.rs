@@ -132,7 +132,11 @@ pub fn parse_track_msg(o: &Value) -> Option<TrackInfo> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty() && s.len() <= MAX_TRACK_ART_BYTES * 2)
         .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
-        .filter(|b| !b.is_empty() && b.len() <= MAX_TRACK_ART_BYTES);
+        .filter(|b| {
+            !b.is_empty()
+                && b.len() <= MAX_TRACK_ART_BYTES
+                && crate::media::art_within_limits(b)
+        });
     Some(TrackInfo { title, artist, art })
 }
 
@@ -230,14 +234,25 @@ mod tests {
 
     #[test]
     fn track_roundtrip_and_clear() {
+        let img = image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let art = crate::media::normalize_art(&png).unwrap();
         let tr = TrackInfo {
             title: "Midnight City".into(),
             artist: "M83".into(),
-            art: Some(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            art: Some(art),
         };
         let raw = track_msg(Some(&tr));
         let val: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parse_track_msg(&val), Some(tr));
+        assert_eq!(parse_track_msg(&val), Some(tr.clone()));
+
+        let bad = TrackInfo { art: Some(vec![0, 1, 2, 3]), ..tr };
+        let bad_raw = track_msg(Some(&bad));
+        let bad_val: Value = serde_json::from_str(&bad_raw).unwrap();
+        assert_eq!(parse_track_msg(&bad_val).and_then(|t| t.art), None);
 
         let empty_raw = track_msg(None);
         let empty_val: Value = serde_json::from_str(&empty_raw).unwrap();

@@ -10,7 +10,7 @@ use crate::guest::Guest;
 use crate::media::{current_track, media_control, MediaAction};
 use crate::protocol::*;
 use crate::rtc::*;
-use crate::signal::{self, NtfyBroker, SignalBroker, SignalMsg};
+use crate::signal::{self, NtfyBroker, SignalMsg};
 use crate::sync::{now, SyncPlayer, FRAME_DUR, PLAYOUT_DELAY};
 use crate::{Emitter, Internal};
 use anyhow::Result;
@@ -142,7 +142,7 @@ impl Host {
     // ---- capture thread ---------------------------------------------------------
     fn spawn_capture(self: &Arc<Self>, rt: tokio::runtime::Handle) {
         let me = self.clone();
-        let (tx, mut rx) = mpsc::unbounded_channel::<(u32, Vec<u8>)>();
+        let (tx, mut rx) = mpsc::channel::<(u32, Vec<u8>)>(32);
         // async fan-out task
         let me2 = self.clone();
         rt.spawn(async move {
@@ -199,7 +199,7 @@ impl Host {
                             }
                             match enc.encode(&silence_i16) {
                                 Ok(pkt) => {
-                                    let _ = tx.send((idx, pkt));
+                                    let _ = tx.try_send((idx, pkt));
                                 }
                                 Err(_) => continue,
                             }
@@ -227,7 +227,7 @@ impl Host {
                             }
                             match enc.encode(&raw) {
                                 Ok(pkt) => {
-                                    let _ = tx.send((idx, pkt));
+                                    let _ = tx.try_send((idx, pkt));
                                 }
                                 Err(_) => continue,
                             }
@@ -248,9 +248,17 @@ impl Host {
     async fn broadcast(&self, idx: u32, pkt: &[u8]) {
         let msg = frame_a(idx, pkt);
         let peers: Vec<Arc<Peer>> = self.peers.lock().values().cloned().collect();
-        for p in peers {
-            send_audio(&p.audio, &msg).await;
-        }
+        futures_util::future::join_all(peers.into_iter().map(|p| {
+            let msg = &msg;
+            async move {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(100),
+                    send_audio(&p.audio, msg),
+                )
+                .await;
+            }
+        }))
+        .await;
     }
 
     async fn ctl_all(&self, text: String) {
@@ -350,6 +358,11 @@ impl Host {
                     ) {
                         let removed = me.peers.lock().remove(&p.id).is_some();
                         if removed {
+                            if let Some(ho) = me.ho.lock().clone() {
+                                if ho.peer_id == p.id {
+                                    ho.abort.store(true, Ordering::SeqCst);
+                                }
+                            }
                             if !me.quiet.load(Ordering::Relaxed) {
                                 me.ev.emit(Event::PeerLeft { id: p.id, name: p.name(), reason: st.to_string() });
                                 me.broadcast_peers().await;
@@ -468,7 +481,7 @@ impl Host {
     }
 
     // ---- lifecycle ---------------------------------------------------------------------
-    pub fn start(self: &Arc<Self>) -> Result<()> {
+    pub fn start(self: &Arc<Self>) -> Result<Event> {
         let cap = self.cap.lock().clone();
         cap.start()?;
         let local = cap.audible_locally();
@@ -484,19 +497,21 @@ impl Host {
         }
         self.spawn_capture(tokio::runtime::Handle::current());
         self.spawn_track_poller();
-        self.ev.emit(Event::Hosting {
+        Ok(Event::Hosting {
             app: cap.label(),
             delay_ms: (self.delay * 1000.0) as u32,
             monitored: monitor,
             note,
-        });
+        })
+    }
+
+    pub fn start_signalling(self: &Arc<Self>) {
         if self.opts.net.signal.is_some() {
             let me = self.clone();
             tokio::spawn(async move {
                 me.open_room_code(None).await;
             });
         }
-        Ok(())
     }
 
     /// Periodically poll OS media metadata (Windows SMTC / Linux playerctl) for the hosted app,
@@ -512,6 +527,10 @@ impl Host {
             let mut last_had_art = false;
             let mut art_retries = 0u8;
             while !me.stopping.load(Ordering::Relaxed) {
+                if me.peers.lock().is_empty() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
                 let cur_gen = me.cap_gen.load(Ordering::SeqCst);
                 if cur_gen != last_gen {
                     last_gen = cur_gen;
@@ -932,7 +951,11 @@ impl Host {
             }
         }
 
-        let too_busy = self.broker_peers.lock().len() >= MAX_PENDING_BROKER_PEERS;
+        let too_busy = {
+            let pending = self.broker_peers.lock().len();
+            let in_flight = self.knocks_in_flight.lock().len();
+            pending + in_flight > MAX_PENDING_BROKER_PEERS
+        };
         if too_busy {
             self.knocks_in_flight.lock().remove(&g);
             if let Ok(env) = signal::seal(
@@ -945,11 +968,11 @@ impl Host {
         }
 
         let created = self.new_peer().await;
-        self.knocks_in_flight.lock().remove(&g);
 
         let (peer, offer_code, local_sdp) = match created {
             Ok(v) => v,
             Err(e) => {
+                self.knocks_in_flight.lock().remove(&g);
                 self.ev.error(format!("could not create offer for guest: {e}"));
                 return;
             }
@@ -957,6 +980,7 @@ impl Host {
 
         // Re-check lock/shutdown after async ICE gathering.
         if self.stopping.load(Ordering::Relaxed) || self.signal.lock().locked {
+            self.knocks_in_flight.lock().remove(&g);
             let _ = peer.pc.close().await;
             return;
         }
@@ -970,6 +994,7 @@ impl Host {
                 created_at: Instant::now(),
             },
         );
+        self.knocks_in_flight.lock().remove(&g);
         if let Ok(env) = signal::seal(room_code, &SignalMsg::Offer { g, code: offer_code }) {
             let _ = broker.publish(topic, &env).await;
         }
@@ -1088,6 +1113,10 @@ impl Host {
 
         let mut ok = false;
         for _ in 0..480 {
+            if !self.handoff_target_alive(&n) {
+                ho.abort.store(true, Ordering::SeqCst);
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
             if self.ho.lock().is_none() || ho.abort.load(Ordering::SeqCst) {
                 break;
@@ -1106,6 +1135,10 @@ impl Host {
         }
         let mut done = false;
         for _ in 0..360 {
+            if !self.handoff_target_alive(&n) {
+                ho.abort.store(true, Ordering::SeqCst);
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
             if self.ho.lock().is_none() || ho.abort.load(Ordering::SeqCst) {
                 break;
@@ -1126,6 +1159,12 @@ impl Host {
         let g2 = ho.next_guest.lock().clone().unwrap();
         *self.ho.lock() = None;
         let _ = self.int.send(Internal::SwitchGuest(g2));
+    }
+
+    fn handoff_target_alive(&self, peer: &Arc<Peer>) -> bool {
+        self.peers.lock().contains_key(&peer.id)
+            && peer.ctl.ready_state()
+                == webrtc::data_channel::data_channel_state::RTCDataChannelState::Open
     }
 
     async fn abort_handoff(&self, ho: &Arc<HandoffState>) {

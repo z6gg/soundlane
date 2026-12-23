@@ -67,6 +67,9 @@ pub enum Internal {
     GuestDone(usize, String),
     /// Broker join failed before connecting; reset role to Idle so frontend can retry.
     JoinFailed(usize),
+    /// Host source resolution and startup finished.
+    HostReady(Arc<Host>, Event),
+    HostFailed(String),
 }
 
 /// The two channel ends a frontend holds.
@@ -97,6 +100,7 @@ impl CoreHandle {
 
 enum RoleState {
     Idle,
+    Starting,
     Host(Arc<Host>),
     Guest(Arc<Guest>),
 }
@@ -153,8 +157,10 @@ async fn run(cmd_rx: std_mpsc::Receiver<Command>, ev: Emitter) {
                     Internal::SwitchHost(h) => {
                         retire(std::mem::replace(&mut role, RoleState::Idle));
                         match h.start() {
-                            Ok(()) => {
-                                role = RoleState::Host(h);
+                            Ok(hosting) => {
+                                role = RoleState::Host(h.clone());
+                                ev.emit(hosting);
+                                h.start_signalling();
                                 ev.emit(Event::RoleChanged(Role::Host));
                             }
                             Err(e) => ev.error(format!("could not start hosting: {e}")),
@@ -175,6 +181,22 @@ async fn run(cmd_rx: std_mpsc::Receiver<Command>, ev: Emitter) {
                             }
                         }
                     }
+                    Internal::HostReady(h, hosting) => {
+                        if matches!(role, RoleState::Starting) {
+                            role = RoleState::Host(h.clone());
+                            ev.emit(hosting);
+                            h.start_signalling();
+                            ev.emit(Event::RoleChanged(Role::Host));
+                        } else {
+                            tokio::spawn(async move { h.shutdown(false).await });
+                        }
+                    }
+                    Internal::HostFailed(e) => {
+                        if matches!(role, RoleState::Starting) {
+                            role = RoleState::Idle;
+                            ev.error(e);
+                        }
+                    }
                 }
             }
         }
@@ -182,7 +204,13 @@ async fn run(cmd_rx: std_mpsc::Receiver<Command>, ev: Emitter) {
     match std::mem::replace(&mut role, RoleState::Idle) {
         RoleState::Host(h) => h.shutdown(true).await,
         RoleState::Guest(g) => g.close().await,
-        RoleState::Idle => {}
+        RoleState::Idle | RoleState::Starting => {}
+    }
+    int_rx.close();
+    while let Some(int) = int_rx.recv().await {
+        if let Internal::HostReady(h, _) = int {
+            tokio::spawn(async move { h.shutdown(false).await });
+        }
     }
     ev.emit(Event::Ended { reason });
 }
@@ -193,14 +221,20 @@ fn retire(old: RoleState) {
         match old {
             RoleState::Host(h) => h.shutdown(false).await,
             RoleState::Guest(g) => g.close().await,
-            RoleState::Idle => {}
+            RoleState::Idle | RoleState::Starting => {}
         }
     });
 }
 
 async fn dispatch(cmd: Command, role: &mut RoleState, ev: &Emitter, int_tx: &mpsc::UnboundedSender<Internal>) {
     match cmd {
-        Command::ListApps => ev.emit(Event::Apps(capture::list_apps())),
+        Command::ListApps => {
+            let ev = ev.clone();
+            tokio::spawn(async move {
+                let apps = tokio::task::spawn_blocking(capture::list_apps).await.unwrap_or_default();
+                ev.emit(Event::Apps(apps));
+            });
+        }
         Command::CheckForUpdates => {
             let ev = ev.clone();
             ev.emit(Event::Update(UpdateStatus::Checking));
@@ -228,22 +262,46 @@ async fn dispatch(cmd: Command, role: &mut RoleState, ev: &Emitter, int_tx: &mps
             if !matches!(role, RoleState::Idle) {
                 return ev.error("a session is already running".into());
             }
-            match capture::resolve_source(&opts.source, opts.direct) {
-                Ok((cap, note)) => {
-                    if let Some(n) = note {
-                        ev.emit(Event::Info(n));
+            *role = RoleState::Starting;
+            let ev = ev.clone();
+            let tx = int_tx.clone();
+            tokio::spawn(async move {
+                let direct = opts.direct;
+                let source = opts.source.clone();
+                let resolved =
+                    tokio::task::spawn_blocking(move || capture::resolve_source(&source, direct)).await;
+                let (cap, note) = match resolved {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(e)) => {
+                        let _ = tx.send(Internal::HostFailed(e.to_string()));
+                        return;
                     }
-                    let h = Host::new(opts, cap, ev.clone(), int_tx.clone());
-                    match h.start() {
-                        Ok(()) => {
-                            *role = RoleState::Host(h);
-                            ev.emit(Event::RoleChanged(Role::Host));
+                    Err(e) => {
+                        let _ = tx.send(Internal::HostFailed(format!("failed to resolve source: {e}")));
+                        return;
+                    }
+                };
+                if tx.is_closed() {
+                    cap.stop();
+                    return;
+                }
+                if let Some(n) = note {
+                    ev.emit(Event::Info(n));
+                }
+                let h = Host::new(opts, cap, ev, tx.clone());
+                match h.start() {
+                    Ok(hosting) => {
+                        if let Err(err) = tx.send(Internal::HostReady(h, hosting)) {
+                            if let Internal::HostReady(h, _) = err.0 {
+                                tokio::spawn(async move { h.shutdown(false).await });
+                            }
                         }
-                        Err(e) => ev.error(format!("{e}")),
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Internal::HostFailed(e.to_string()));
                     }
                 }
-                Err(e) => ev.error(format!("{e}")),
-            }
+            });
         }
         Command::Join { invite, options } => {
             if !matches!(role, RoleState::Idle) {
@@ -251,25 +309,32 @@ async fn dispatch(cmd: Command, role: &mut RoleState, ev: &Emitter, int_tx: &mps
             }
             if signal::is_manual_invite(&invite) {
                 let g = Guest::new(options, ev.clone(), int_tx.clone());
-                match g.prepare_pc(&invite).await {
-                    Ok(ans) => {
-                        ev.emit(Event::AnswerReady { code: ans });
-                        *role = RoleState::Guest(g.clone());
-                        let tx = int_tx.clone();
-                        tokio::spawn(async move {
+                *role = RoleState::Guest(g.clone());
+                let ev = ev.clone();
+                let tx = int_tx.clone();
+                tokio::spawn(async move {
+                    match g.prepare_pc(&invite).await {
+                        Ok(ans) => {
+                            if g.is_done() {
+                                return;
+                            }
+                            ev.emit(Event::AnswerReady { code: ans });
                             if g.wait_connected().await {
                                 g.begin_session();
-                            } else {
+                            } else if !g.is_done() {
                                 let _ =
                                     tx.send(Internal::GuestDone(g.ptr(), "could not connect".into()));
                             }
-                        });
+                        }
+                        Err(e) => {
+                            if !g.is_done() {
+                                ev.error(format!("bad invite code: {e}"));
+                                g.close().await;
+                                let _ = tx.send(Internal::JoinFailed(g.ptr()));
+                            }
+                        }
                     }
-                    Err(e) => {
-                        ev.error(format!("bad invite code: {e}"));
-                        g.close().await;
-                    }
-                }
+                });
             } else {
                 let code = match signal::parse_room_code(&invite) {
                     Ok(c) => c,
@@ -315,6 +380,7 @@ async fn dispatch(cmd: Command, role: &mut RoleState, ev: &Emitter, int_tx: &mps
         other => match role {
             RoleState::Host(h) => h.handle(other).await,
             RoleState::Guest(g) => g.handle(other).await,
+            RoleState::Starting => ev.error("a session is starting - please wait".into()),
             RoleState::Idle => ev.error("no session yet - host or join first".into()),
         },
     }

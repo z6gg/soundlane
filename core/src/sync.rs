@@ -35,11 +35,15 @@ pub struct ClockSync {
 
 impl ClockSync {
     pub fn add(&mut self, t1: f64, t2: f64, t3: f64) {
-        let rtt = t3 - t1;
-        if rtt < 0.0 {
+        if !t1.is_finite() || !t2.is_finite() || !t3.is_finite() {
             return;
         }
-        self.samples.push_back((rtt, t2 - (t1 + t3) / 2.0));
+        let rtt = t3 - t1;
+        let offset = t2 - (t1 * 0.5 + t3 * 0.5);
+        if !rtt.is_finite() || !offset.is_finite() || rtt < 0.0 {
+            return;
+        }
+        self.samples.push_back((rtt, offset));
         if self.samples.len() > 12 {
             self.samples.pop_front();
         }
@@ -47,7 +51,7 @@ impl ClockSync {
             .samples
             .iter()
             .copied()
-            .min_by(|a, b| a.partial_cmp(b).unwrap())
+            .min_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap();
         self.offset = Some(match self.offset {
             None => best_off,
@@ -273,6 +277,28 @@ mod tests {
         // a worse sample must not pull the estimate far away
         c.add(2.0, 7.2, 2.4);
         assert!(c.rtt.unwrap() <= 0.0101);
+    }
+
+    #[test]
+    fn clock_sync_ignores_non_finite_timestamps() {
+        let mut c = ClockSync::default();
+        c.add(1.0, 6.0, 1.0);
+        let before = (c.offset.unwrap(), c.rtt.unwrap());
+        for (t1, t2, t3) in [
+            (f64::NAN, 6.0, 1.0),
+            (1.0, f64::NAN, 1.0),
+            (1.0, 6.0, f64::NAN),
+            (f64::NEG_INFINITY, 6.0, 1.0),
+            (1.0, f64::INFINITY, 1.0),
+            (1.0, 6.0, f64::INFINITY),
+            (f64::MAX, 1.0, f64::MIN),
+        ] {
+            c.add(t1, t2, t3);
+        }
+        assert_eq!((c.offset.unwrap(), c.rtt.unwrap()), before);
+        c.add(2.0, 7.0, 2.0);
+        assert!(c.offset.unwrap().is_finite());
+        assert!(c.rtt.unwrap().is_finite());
     }
 
     #[test]

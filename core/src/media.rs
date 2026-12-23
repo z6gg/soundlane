@@ -35,7 +35,6 @@ pub fn media_control(action: MediaAction, hint: Option<&str>) -> (bool, String) 
     }
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
         if !crate::capture::have_tool("playerctl") {
             return (false, "playerctl is not installed on the host".into());
         }
@@ -45,21 +44,11 @@ pub fn media_control(action: MediaAction, hint: Option<&str>) -> (bool, String) 
             MediaAction::Prev => ("previous", "skipped to previous track"),
         };
         if let Some(h) = hint {
-            if Command::new("playerctl")
-                .args(["-p", h, arg])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-            {
+            if run_playerctl(&["-p", h, arg]).is_some() {
                 return (true, format!("{verb} on {h}"));
             }
         }
-        if Command::new("playerctl")
-            .arg(arg)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
+        if run_playerctl(&[arg]).is_some() {
             return (true, format!("{verb} on the current player"));
         }
         (false, "no controllable media player found".into())
@@ -71,13 +60,39 @@ pub fn media_control(action: MediaAction, hint: Option<&str>) -> (bool, String) 
     }
 }
 
+pub const MAX_ART_DIMENSION: u32 = 512;
+const MAX_SOURCE_ART_DIMENSION: u32 = 2048;
+
+fn image_limits(max_dim: u32) -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_dim);
+    limits.max_image_height = Some(max_dim);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits
+}
+
+pub fn art_within_limits(raw: &[u8]) -> bool {
+    image::ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .ok()
+        .and_then(|mut reader| {
+            reader.limits(image_limits(MAX_ART_DIMENSION));
+            reader.into_dimensions().ok()
+        })
+        .is_some_and(|(w, h)| w > 0 && h > 0)
+}
+
 /// Resize & center-crop arbitrary cover art bytes into a small crisp 96x96 JPEG thumbnail
 /// suitable for both local UI display and single-packet WebRTC control relay.
 pub fn normalize_art(raw: &[u8]) -> Option<Vec<u8>> {
     use image::codecs::jpeg::JpegEncoder;
     use image::imageops::FilterType;
 
-    let img = image::load_from_memory(raw).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(image_limits(MAX_SOURCE_ART_DIMENSION));
+    let img = reader.decode().ok()?;
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
         return None;
@@ -235,23 +250,49 @@ fn current_track_windows(hint: Option<&str>, fetch_art: bool) -> Option<TrackInf
 }
 
 #[cfg(target_os = "linux")]
-fn current_track_linux(hint: Option<&str>, fetch_art: bool) -> Option<TrackInfo> {
-    use std::process::Command;
+fn run_playerctl(args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
+    let mut child = Command::new("playerctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out.trim().to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn current_track_linux(hint: Option<&str>, fetch_art: bool) -> Option<TrackInfo> {
     if !crate::capture::have_tool("playerctl") {
         return None;
     }
     let fmt = "{{title}}\t{{artist}}\t{{mpris:artUrl}}";
-    let run = |args: &[&str]| -> Option<String> {
-        let out = Command::new("playerctl").args(args).output().ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
     let line = hint
-        .and_then(|h| run(&["-p", h, "metadata", "--format", fmt]))
-        .or_else(|| run(&["metadata", "--format", fmt]))?;
+        .and_then(|h| run_playerctl(&["-p", h, "metadata", "--format", fmt]))
+        .or_else(|| run_playerctl(&["metadata", "--format", fmt]))?;
 
     let mut parts = line.splitn(3, '\t');
     let title: String = parts.next().unwrap_or("").trim().chars().take(140).collect();
@@ -295,6 +336,24 @@ mod tests {
         let decoded = image::load_from_memory(&thumb).unwrap();
         assert_eq!(decoded.width(), 96);
         assert_eq!(decoded.height(), 96);
+    }
+
+    #[test]
+    fn rejects_oversized_art_dimensions() {
+        let png = |w: u32, h: u32| {
+            let img = image::RgbImage::from_pixel(w, h, image::Rgb([1, 2, 3]));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(img)
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        let peer_too_large = png(MAX_ART_DIMENSION + 1, 1);
+        assert!(!art_within_limits(&peer_too_large));
+        // Local album art may be larger than a relayed thumbnail; it is still normalized.
+        assert!(normalize_art(&peer_too_large).is_some());
+        let source_too_large = png(MAX_SOURCE_ART_DIMENSION + 1, 1);
+        assert!(normalize_art(&source_too_large).is_none());
     }
 
     #[test]

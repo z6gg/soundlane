@@ -25,6 +25,10 @@ use tokio::io::AsyncWriteExt;
 /// Default GitHub repository hosting SoundLane releases.
 pub const DEFAULT_UPDATE_REPO: &str = "z6gg/soundlane";
 const DEFAULT_GITHUB_API: &str = "https://api.github.com";
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const CHECKSUM_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_UPDATE_BYTES: u64 = 128 * 1024 * 1024;
 
 static RELAUNCH_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
@@ -101,6 +105,16 @@ fn staging_path(exe: &Path) -> PathBuf {
     name.push(exe.file_name().unwrap_or_default());
     name.push(".update.tmp");
     exe.with_file_name(name)
+}
+
+struct TempCleanup<'a> {
+    path: &'a Path,
+}
+
+impl Drop for TempCleanup<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.path);
+    }
 }
 
 fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
@@ -323,20 +337,23 @@ pub async fn install_update_to(
         percent: 0,
     });
 
-    let resp = client
-        .get(&info.download_url)
-        .send()
+    let resp = tokio::time::timeout(READ_TIMEOUT, client.get(&info.download_url).send())
         .await
+        .map_err(|_| anyhow!("download timed out"))?
         .map_err(|e| anyhow!("download failed: {e}"))?;
     if !resp.status().is_success() {
         bail!("download failed (HTTP {})", resp.status());
     }
 
     let total = resp.content_length().or(info.size_bytes);
+    if total.is_some_and(|t| t > MAX_UPDATE_BYTES) {
+        bail!("update download is too large (limit {} MiB)", MAX_UPDATE_BYTES / 1024 / 1024);
+    }
     let tmp = staging_path(target_exe);
     let mut file = tokio::fs::File::create(&tmp)
         .await
         .with_context(|| format!("could not create temporary file {}", tmp.display()))?;
+    let _cleanup = TempCleanup { path: &tmp };
 
     let mut hasher = Sha256::new();
     let mut stream = resp.bytes_stream();
@@ -345,16 +362,24 @@ pub async fn install_update_to(
     let mut last_reported_bytes: u64 = 0;
     let mut magic = Vec::with_capacity(4);
 
-    let download_res: Result<()> = async {
-        while let Some(chunk) = stream.next().await {
+    let download_res: Result<()> = match tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
+        loop {
+            let next = tokio::time::timeout(READ_TIMEOUT, stream.next())
+                .await
+                .map_err(|_| anyhow!("download timed out"))?;
+            let Some(chunk) = next else { break };
             let chunk = chunk.map_err(|e| anyhow!("download interrupted: {e}"))?;
+            let next_downloaded = downloaded
+                .checked_add(chunk.len() as u64)
+                .filter(|&n| n <= MAX_UPDATE_BYTES)
+                .ok_or_else(|| anyhow!("update download is too large"))?;
             if magic.len() < 4 {
                 let take = (4 - magic.len()).min(chunk.len());
                 magic.extend_from_slice(&chunk[..take]);
             }
             hasher.update(&chunk);
             file.write_all(&chunk).await.context("failed writing update file")?;
-            downloaded += chunk.len() as u64;
+            downloaded = next_downloaded;
 
             let pct = total
                 .filter(|&t| t > 0)
@@ -371,44 +396,44 @@ pub async fn install_update_to(
         file.flush().await?;
         file.sync_all().await?;
         Ok(())
-    }
-    .await;
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => Err(anyhow!("update download timed out")),
+    };
 
     drop(file);
-    if let Err(e) = download_res {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(e);
-    }
+    download_res?;
 
     on_status(UpdateStatus::Installing);
 
     if downloaded < 1024 {
-        let _ = tokio::fs::remove_file(&tmp).await;
         bail!("downloaded update is unexpectedly small ({downloaded} bytes)");
     }
-    if let Err(e) = validate_binary_magic(&info.asset_name, &magic) {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(e);
-    }
+    validate_binary_magic(&info.asset_name, &magic)?;
 
     let actual_sha = hex::encode(hasher.finalize());
     if let Some(checksum_url) = &info.checksum_url {
-        let resp = client
-            .get(checksum_url)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|e| anyhow!("failed to fetch checksums: {e}"))?;
+        let resp = tokio::time::timeout(
+            CHECKSUM_TIMEOUT,
+            client.get(checksum_url).timeout(CHECKSUM_TIMEOUT).send(),
+        )
+        .await
+        .map_err(|_| anyhow!("timed out fetching checksums"))?
+        .map_err(|e| anyhow!("failed to fetch checksums: {e}"))?;
         if !resp.status().is_success() {
-            let _ = tokio::fs::remove_file(&tmp).await;
             bail!("failed to fetch checksums (HTTP {})", resp.status());
         }
-        let manifest = resp.text().await.context("failed reading SHA256SUMS.txt")?;
-        if let Some(expected_sha) = parse_sha256sums(&manifest, &info.asset_name) {
-            if expected_sha != actual_sha {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                bail!("SHA-256 checksum mismatch — update aborted");
-            }
+        let manifest = tokio::time::timeout(CHECKSUM_TIMEOUT, resp.text())
+            .await
+            .map_err(|_| anyhow!("timed out reading SHA256SUMS.txt"))?
+            .context("failed reading SHA256SUMS.txt")?;
+        let Some(expected_sha) = parse_sha256sums(&manifest, &info.asset_name) else {
+            bail!("SHA256SUMS.txt does not contain a checksum for {}", info.asset_name);
+        };
+        if expected_sha != actual_sha {
+            bail!("SHA-256 checksum mismatch — update aborted");
         }
     }
 

@@ -35,19 +35,21 @@ impl OpusEnc {
 
 pub struct OpusDec {
     dec: opus::Decoder,
+    buf: Vec<f32>,
 }
 
 impl OpusDec {
     pub fn new() -> Result<Self> {
-        Ok(Self { dec: opus::Decoder::new(RATE, opus::Channels::Stereo)? })
+        Ok(Self {
+            dec: opus::Decoder::new(RATE, opus::Channels::Stereo)?,
+            buf: vec![0f32; 5760 * CH],
+        })
     }
 
-    /// Returns interleaved f32 stereo.
-    pub fn decode(&mut self, data: &[u8]) -> Result<Vec<f32>> {
-        let mut out = vec![0f32; 5760 * CH];
-        let n = self.dec.decode_float(data, &mut out, false)?;
-        out.truncate(n * CH);
-        Ok(out)
+    /// Returns interleaved f32 stereo, reusing the decoder's internal buffer.
+    pub fn decode(&mut self, data: &[u8]) -> Result<&[f32]> {
+        let n = self.dec.decode_float(data, &mut self.buf, false)?;
+        Ok(&self.buf[..n * CH])
     }
 }
 
@@ -267,7 +269,7 @@ mod tests {
         for _ in 0..5 {
             let pkt = enc.encode(&pcm).unwrap();
             assert!(!pkt.is_empty());
-            got = dec.decode(&pkt).unwrap();
+            got = dec.decode(&pkt).unwrap().to_vec();
         }
         assert_eq!(got.len(), FRAME * CH);
         assert!(got.iter().any(|s| s.abs() > 0.05));

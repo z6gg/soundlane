@@ -83,7 +83,7 @@ jobs:
           path: soundlane-windows-x64.exe
 
   build-linux:
-    name: Linux (gui test, lint, build)
+    name: Linux (workspace test, lint, build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -104,11 +104,11 @@ jobs:
             libfontconfig1-dev libxkbcommon-dev libwayland-dev \
             libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libegl1-mesa-dev
 
-      - name: Clippy (gui)
-        run: cargo clippy -p soundlane --all-targets --no-deps -- -D warnings
+      - name: Clippy (workspace)
+        run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
 
-      - name: Test (gui)
-        run: cargo test -p soundlane
+      - name: Test (workspace)
+        run: cargo test --workspace -- --test-threads=1
 
       - name: Build release binary (gui)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
